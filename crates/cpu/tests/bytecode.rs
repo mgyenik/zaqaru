@@ -192,6 +192,7 @@ fn agree(build: impl Fn(&mut CodeAssembler, u64) + Copy) -> Outcome {
         probe.base()
     };
     let reference = {
+        // Keep the oracle independent of the accelerator under test.
         let mut guest = Guest::at(base, BlockCache::interpreting(), build);
         let outcome = Engine::run(&mut guest.tcb, &mut guest.space, &mut guest.cache, QUANTUM);
         guest.snapshot(outcome)
