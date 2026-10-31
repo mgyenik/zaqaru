@@ -76,6 +76,7 @@ export class Inspector {
     this.mode = "variables";
     this.back = 1e12;
     this.open = new Set(); // node keys shown whole
+    this.full = new Set(); // node keys whose value is spelled out in full, not cut to the line
     this.reset();
   }
 
@@ -885,7 +886,8 @@ export class Inspector {
       ? `<span class="acts"><a data-history="${e(key)}" title="every write to it over the window, from a re-execution watching it">history</a> <a data-why="${e(key)}" title="where its value came from: each copy and each write back to where it came in, from re-executions following every value">why</a>${(node.bytes || depth === 0) && node.size >= 16 ? ` <a data-view="${e(key)}" title="its bytes as a picture, hex or text: any of them a place to ask why">view</a>` : ""}</span>`
       : "";
     const near = this.view.focus !== null && depth === 0 && this.view.focus >= node.address && this.view.focus < node.address + node.size;
-    let html = `<div class="mem-node${near ? " near" : ""}${node.unknown ? " unknown" : ""}" style="padding-left:${depth * 1.2}em" data-key="${e(key)}">${toggle}${heat}<span class="name">${e(depth ? node.name : node.name.split("::").slice(-2).join("::"))}</span><span class="ty">: ${e(node.typeName)}</span> = <span class="val">${e(node.value)}</span>${by}${act}</div>`;
+    const full = this.full.has(key);
+    let html = `<div class="mem-node${near ? " near" : ""}${full ? " full" : ""}${node.unknown ? " unknown" : ""}" style="padding-left:${depth * 1.2 + 2.2}em" data-key="${e(key)}"><span class="what">${toggle}${heat}<span class="name">${e(depth ? node.name : node.name.split("::").slice(-2).join("::"))}</span><span class="ty" title="${e(node.typeName)}">: ${e(node.typeName)}</span><span class="eq"> = </span><span class="val" ${parts ? `data-toggle="${e(key)}" title="${open ? "click: put its parts away" : "click: its parts, a line each"}"` : `data-full="${e(key)}" title="${full ? "click: back to one line" : "click: all of it"}"`}>${e(node.value)}</span></span><span class="tail">${by}${act}</span></div>`;
     if (this.history?.key === key) html += this.historyHtml(node);
     if (this.viewing?.key === key) html += this.viewHtml();
     if (open && parts) {
@@ -1630,6 +1632,13 @@ export class Inspector {
       if (this.mode === "changes" && this.snapshot && !this.compared) this.compare();
       this.draw(true);
       this.refresh();
+      return true;
+    }
+    if (t("[data-full]")) {
+      const key = t("[data-full]").dataset.full;
+      if (this.full.has(key)) this.full.delete(key);
+      else this.full.add(key);
+      this.draw(true);
       return true;
     }
     if (t("[data-toggle]")) {

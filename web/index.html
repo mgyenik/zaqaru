@@ -50,7 +50,7 @@
   #panels, #machine .grid, #internals .grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
   .panel { border: 1px solid var(--line); padding: 4px 8px; max-height: 26em; overflow: auto; min-width: 0; flex: 1 1 26em; resize: both; box-sizing: border-box; }
   /* Focused: one panel alone, at the size of the window. */
-  .panel.maximized { position: fixed; inset: 10px; z-index: 50; width: auto !important; height: auto !important; max-height: none !important; resize: none; background: Canvas; box-shadow: 0 8px 40px #0009; display: flex; flex-direction: column; }
+  .panel.maximized { position: fixed; inset: 10px; z-index: 50; width: auto; height: auto; max-height: none; resize: none; background: Canvas; box-shadow: 0 8px 40px #0009; display: flex; flex-direction: column; }
   .panel.maximized > .body, .panel.maximized > .raw, .panel.maximized #term-out, .panel.maximized #stdout { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
   .panel.maximized #term-form { flex: none; }
   h2 .tools button.focus { font-size: 13px; line-height: 1; padding: 0 5px; }
@@ -206,7 +206,7 @@
   .mem-frame { position: relative; line-height: 0; user-select: none; }
   .mem-run { display: none; position: absolute; border: 1px dashed #ffffffcc; outline: 1px dashed #000a; pointer-events: none; }
   .mem-drag.snapped { border-width: 2px; border-style: dashed; }
-  .mem-crumbs button { font-size: 0.85em !important; }
+  .mem-crumbs button { font-size: 0.85em; }
   .mem-drag { display: none; position: absolute; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
   .mem-ram figcaption { font-size: 11px; margin-bottom: 2px; }
   .mem-ram canvas { display: block; max-width: 100%; image-rendering: pixelated; cursor: crosshair; border-radius: 2px; }
@@ -263,7 +263,19 @@
   .hl-m { color: light-dark(#116329, #7ee787); }
   .hl-a { color: light-dark(#6639ba, #d2a8ff); opacity: .85; }
   .hl-l { color: light-dark(#953800, #ffa657); font-style: italic; }
-  .mem-node { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.55; }
+  /* A row is what it is, then who wrote it and what to ask of it: the second goes to a line of its own
+     rather than squeeze the first, and the first gives way by the value most, which a click opens: its parts, or the whole of it. */
+  .mem-node { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1.5em; white-space: nowrap; line-height: 1.55; }
+  .mem-node .what { display: flex; align-items: baseline; flex: 0 1 auto; min-width: 0; margin-left: -2.2em; }
+  .mem-node .what > * { flex: none; }
+  .mem-node .ty { flex: 0 1 auto; max-width: 24em; min-width: 2ch; overflow: hidden; text-overflow: ellipsis; }
+  .mem-node .eq { white-space: pre; }
+  .mem-node .val { flex: 0 1 auto; min-width: 6ch; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .mem-node .tail { display: flex; align-items: baseline; flex: 0 1 auto; min-width: 0; }
+  .mem-node .tail .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .mem-node .tail .acts { flex: none; }
+  .mem-node.full .what { flex-wrap: wrap; }
+  .mem-node.full .val { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 2.2em; }
   .mem-node .tw { display: inline-block; width: 1.1em; cursor: pointer; opacity: .7; }
   .mem-node .heat, .mem-words .heat { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
   .mem-node .name { font-weight: 600; }
