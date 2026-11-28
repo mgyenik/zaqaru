@@ -47,6 +47,10 @@
 //               { type: "error", message }
 
 import { Container, Edge, KIND, MountTable, parseTape, standardMounts, text } from "./zaqaru.js";
+import { VirtualRuntime } from "./virtual-runtime.mjs";
+import { virtualPort } from "./virtual-ports.mjs";
+let application = null;
+
 import { Checkpoints } from "./checkpoints.js";
 import { decode, inflate, refill } from "./snapshot.js";
 import { WebUsb } from "./usb.js";
@@ -145,8 +149,9 @@ function describe(container) {
   return { meta, interface: manifest?.paths ?? {} };
 }
 
-async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBytes, checkpointEvery: every, budget: asked, publish }) {
+async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBytes, checkpointEvery: every, budget: asked, publish, demo }) {
   const started = performance.now();
+  application = null;
   module = await WebAssembly.compile(moduleBytes);
   checkpointEvery = every ?? 2000000;
   budget = asked ?? budget;
@@ -230,6 +235,22 @@ async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBy
     observed = mounts.observe();
     live = await Container.instantiate(module, mounts);
     live.step(0);
+  }
+  if (demo) {
+    application = new VirtualRuntime();
+    // The notebook's requests reach the guest through MessagePorts rather
+    // than this worker's own messages, so its view of the edge wakes an
+    // idle run whenever it hands the guest something.
+    const waking = Object.create(edge, {
+      open: {
+        value: (port, callbacks) => {
+          const handle = edge.open(port, callbacks);
+          wake();
+          return { send: (data) => (handle.send(data), wake()), close: () => (handle.close(), wake()) };
+        },
+      },
+    });
+    Object.assign(application, { container: live, edge: waking, demo, stopped: false });
   }
   const statistics = live.value("statistics");
   if (statistics.retired !== origin) throw `the container stands at ${statistics.retired}, not the snapshot's ${origin}`;
@@ -715,8 +736,8 @@ const streams = new Map();
 function openStream(id, port) {
   if (!edge) return postMessage({ type: "stream", id, ended: true, error: "not a live run" });
   const handle = edge.open(port, {
-    received: (data) => postMessage({ type: "stream", id, data: text(data) }),
-    ended: () => {
+    onData: (data) => postMessage({ type: "stream", id, data: text(data) }),
+    onClose: () => {
       streams.delete(id);
       postMessage({ type: "stream", id, ended: true });
     },
@@ -732,7 +753,13 @@ onmessage = async (event) => {
     if (message.type === "load") await load(message);
     else if (message.type === "advance") await advance(message.by);
     else if (message.type === "run") run().catch((why) => postMessage({ type: "error", message: String(why?.stack ?? why) }));
-    else if (message.type === "pause") running = false;
+    else if (message.type === "pause") {
+      // A running frontier answers when its loop ends; one already stopped
+      // answers now, so the page never waits on a pause nothing will end.
+      const was = running;
+      running = false;
+      if (!was) progress({ stopped: true });
+    }
     else if (message.type === "checkpointing") {
       if (message.every !== undefined) checkpointEvery = message.every;
       if (message.budget !== undefined) budget = message.budget;
@@ -740,6 +767,7 @@ onmessage = async (event) => {
     else if (message.type === "seek") await seek(message.at, message.context, message.board);
     else if (message.type === "read") readOne(message.id, message.path);
     else if (message.type === "query") await query(message.id, message.board, message.path);
+    else if (message.type === "http-port" || message.type === "socket") virtualPort(application, message);
     else if (message.type === "request") request(message.id, message.port, message.request);
     else if (message.type === "open") openStream(message.id, message.port);
     // Text a line at a time, or bytes: a file dropped on the terminal.

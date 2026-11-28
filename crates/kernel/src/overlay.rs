@@ -327,6 +327,9 @@ impl<'a> Overlay<'a> {
         number: u32,
         name: &[u8],
     ) -> Result<Option<u32>, Errno> {
+        // A cwd or directory descriptor may still name the lower inode
+        // after creating a child copied the directory into the overlay.
+        let number = self.promote(number);
         if is_upper(number) {
             let Body::Directory { entries, lower } = &self.node(number)?.body else {
                 return Err(Errno::NotDir);

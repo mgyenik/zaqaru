@@ -2967,3 +2967,203 @@ int main(void) {
     // And the guest saw none of it: the run finishes as it always does.
     assert_eq!(system.run(), Exit::Status(0));
 }
+
+#[test]
+fn sessions_and_process_group_signals_agree_with_linux() {
+    agrees_with_native(
+        "sessions",
+        r#"
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+    int ready[2]; pipe(ready);
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        close(ready[0]);
+        pid_t me = getpid();
+        printf("session %d\n", setsid() == me);
+        printf("membership %d %d\n", getsid(0) == me, getpgrp() == me);
+        errno = 0; int again = setsid();
+        printf("leader refused %d\n", again == -1 && errno == EPERM);
+        pid_t nested = fork();
+        if (nested == 0) _exit(getsid(0) == me && getpgrp() == me ? 0 : 9);
+        int status; waitpid(nested, &status, 0);
+        printf("inherited %d\n", WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        printf("group exists %d\n", kill(0, 0) == 0);
+        fflush(stdout); write(ready[1], "x", 1); close(ready[1]);
+        for (;;) pause();
+    }
+    close(ready[1]); char byte; read(ready[0], &byte, 1); close(ready[0]);
+    printf("parent sees %d %d\n", getsid(child) == child, getpgid(child) == child);
+    printf("group signal %d\n", kill(-child, SIGTERM) == 0); fflush(stdout);
+    int status; waitpid(child, &status, 0);
+    printf("terminated %d\n", WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    errno = 0; int missing = getpgid(child);
+    printf("reaped %d\n", missing == -1 && errno == ESRCH);
+    return 0;
+}
+"#,
+        Linkage::Dynamic,
+    );
+}
+
+#[test]
+fn normal_thread_scheduling_queries_agree_with_linux() {
+    agrees_with_native(
+        "scheduling-queries",
+        r#"
+#include <errno.h>
+#include <sched.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int main(void) {
+    struct sched_param parameter = { .sched_priority = -1 };
+    printf("policy %d\n", sched_getscheduler(0) == SCHED_OTHER);
+    int result = sched_getparam(syscall(SYS_gettid), &parameter);
+    printf("parameter %d %d\n", result == 0, parameter.sched_priority == 0);
+    printf("set %d %d\n", sched_setscheduler(0, SCHED_OTHER, &parameter) == 0, sched_setparam(0, &parameter) == 0);
+    parameter.sched_priority = 1;
+    errno = 0; result = sched_setscheduler(0, SCHED_OTHER, &parameter);
+    printf("priority invalid %d\n", result == -1 && errno == EINVAL);
+    printf("limits %d %d\n", sched_get_priority_min(SCHED_OTHER) == 0, sched_get_priority_max(SCHED_OTHER) == 0);
+    errno = 0; result = sched_getparam(-1, &parameter);
+    printf("invalid %d\n", result == -1 && errno == EINVAL);
+    errno = 0; result = sched_getparam(0, (void*)1);
+    printf("fault %d\n", result == -1 && errno == EFAULT);
+    return 0;
+}
+"#,
+        Linkage::Dynamic,
+    );
+}
+
+/// Script execution must give the interpreter its own name, not the caller's
+/// argv[0]. Python derives sys.executable from this and uses it for subprocesses.
+#[test]
+fn shebang_arguments_agree_with_linux() {
+    agrees_with_native_beside(
+        "shebang-argv",
+        r#"
+#include <unistd.h>
+int main(void) {
+    execl("./script", "misleading-name", "tail", (char*)0);
+    return 1;
+}
+"#,
+        Linkage::Dynamic,
+        &[
+            Plugin {
+                path: "/script",
+                form: Form::Data,
+                source: "#!./interpreter words together\n",
+            },
+            Plugin {
+                path: "/interpreter",
+                form: Form::Program(Linkage::Dynamic),
+                source: r#"
+#include <stdio.h>
+int main(int argc, char **argv) {
+    for (int i = 0; i < argc; i++) printf("%d: %s\n", i, argv[i]);
+    return 0;
+}
+"#,
+            },
+        ],
+    );
+}
+
+#[test]
+fn loopback_interface_discovery_agrees_with_linux() {
+    agrees_with_native(
+        "loopback-discovery",
+        r#"
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    for (int pass = 0; pass < 2; pass++) {
+        struct ifaddrs *list = 0;
+        if (getifaddrs(&list)) { perror("getifaddrs"); return 1; }
+        for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || strcmp(i->ifa_name, "lo")) continue;
+            char address[64], mask[64];
+            inet_ntop(AF_INET, &((struct sockaddr_in*)i->ifa_addr)->sin_addr, address, sizeof address);
+            inet_ntop(AF_INET, &((struct sockaddr_in*)i->ifa_netmask)->sin_addr, mask, sizeof mask);
+            printf("%s %s %s flags=%u\n", i->ifa_name, address, mask, i->ifa_flags & (IFF_UP | IFF_LOOPBACK | IFF_RUNNING));
+        }
+        freeifaddrs(list);
+    }
+    return 0;
+}
+"#,
+        Linkage::Dynamic,
+    );
+}
+
+#[test]
+fn netlink_datagram_peek_and_truncation_agree_with_linux() {
+    agrees_with_native(
+        "netlink-datagram",
+        r#"
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <sys/socket.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    struct sockaddr_nl address = { .nl_family = AF_NETLINK };
+    if (bind(fd, (void*)&address, sizeof address)) return 1;
+    struct { struct nlmsghdr h; struct rtgenmsg g; } request = {0};
+    request.h.nlmsg_len = sizeof request;
+    request.h.nlmsg_type = RTM_GETADDR;
+    request.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.h.nlmsg_seq = 42;
+    request.g.rtgen_family = AF_INET;
+    if (sendto(fd, &request, sizeof request, 0, (void*)&address, sizeof address) < 0) return 2;
+    char buffer[2];
+    int full = recv(fd, buffer, sizeof buffer, MSG_PEEK | MSG_TRUNC);
+    printf("peek length %d\n", full > 2);
+    struct iovec vector = {buffer, sizeof buffer};
+    struct msghdr message = {.msg_name=&address, .msg_namelen=sizeof address, .msg_iov=&vector, .msg_iovlen=1};
+    int received = recvmsg(fd, &message, MSG_TRUNC);
+    printf("truncated %d %d %d\n", received == full, !!(message.msg_flags & MSG_TRUNC), address.nl_pid == 0 && address.nl_family == AF_NETLINK);
+    close(fd);
+    return 0;
+}
+"#,
+        Linkage::Dynamic,
+    );
+}
+
+#[test]
+fn deadlines_use_the_same_monotonic_clock_as_the_vdso() {
+    let (_tree, baked) = image_of(
+        "vdso-deadline",
+        r#"
+#include <time.h>
+int main(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 1;
+    return clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &now, 0) != 0;
+}
+"#,
+        Linkage::Dynamic,
+    );
+    let image = Image::parse(&baked.index, &baked.blob).expect("parse the image");
+    let mut system = boot("vdso-deadline", image);
+    for _ in 0..1000 {
+        if let Turn::Finished(exit) = system.turn() {
+            assert_eq!(exit, Exit::Status(0));
+            return;
+        }
+    }
+    panic!("an already elapsed vDSO deadline never expired: {}", system.stall());
+}

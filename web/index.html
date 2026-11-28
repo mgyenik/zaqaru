@@ -415,10 +415,15 @@
   .exchange-box pre { max-height: 14em; overflow: auto; }
   .refusal { opacity: .7; font-style: italic; }
   button, select { font: inherit; }
+.panel.application { grid-column: 1 / -1; max-height: none; }
+.application iframe { display:block; width:100%; height:65vh; min-height:420px; border:0; background:white; }
+#application-state { margin: 4px 0 8px; opacity:.75; }
 </style>
 </head>
 <body>
 <header>
+  <label>demo <select id="demo"><option value="">Custom</option><option value="django">Django</option><option value="jupyter">Jupyter Notebook</option></select></label>
+  <button id="reset" title="Reload the snapshot; discards guest changes">reset</button>
   <strong>zaqaru</strong>
   <span id="controls">
     <label>module <input id="module" type="file" accept=".wasm"></label>

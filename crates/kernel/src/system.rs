@@ -745,7 +745,7 @@ impl<'a, S: Store + Clone> System<'a, S> {
     fn refresh_clock(&mut self, measure: bool) {
         let ticks = self.retired().wrapping_mul(cpu::exec::TIMESTAMP_STEP);
         let kernel = &mut self.current().kernel;
-        let (Some(realtime), Some(monotonic)) = (kernel.realtime(), kernel.monotonic()) else {
+        let (Some(realtime), Some(monotonic)) = (kernel.realtime(), kernel.host_monotonic()) else {
             // No clock mounted: every vDSO page stays unusable, and the
             // syscall answers instead — `EINVAL`, as it always has.
             return;
@@ -912,7 +912,96 @@ impl<'a, S: Store + Clone> System<'a, S> {
             } => self.wait(pid, status, options),
             Request::Execute { path, argv, envp } => self.execute(&path, &argv, &envp),
             Request::Kill { pid, signal } => self.signal_process(pid, signal),
+            Request::Session { operation, pid } => self.session(operation, pid),
+            Request::Scheduling {
+                operation,
+                tid,
+                policy,
+                parameter,
+            } => self.scheduling(operation, tid, policy, parameter),
         }
+    }
+
+    fn scheduling(&mut self, operation: i64, tid: i32, policy: i32, parameter: u64) {
+        use crate::errno::Errno;
+        let exists = tid == 0
+            || self.containers.iter().any(|entry| {
+                entry.status.is_none()
+                    && (entry.pid == tid
+                        || entry
+                            .process
+                            .kernel
+                            .machine
+                            .threads
+                            .all()
+                            .iter()
+                            .any(|thread| {
+                                thread.tid == tid
+                                    && !matches!(thread.state, crate::thread::State::Exited { .. })
+                            }))
+            });
+        let answer = if tid < 0 {
+            Errno::Invalid.as_result()
+        } else if !exists {
+            Errno::NoProcess.as_result()
+        } else if operation == crate::syscall::number::SCHED_GETPARAM {
+            // SAFETY: the guest memory accessor checks the four-byte destination.
+            match unsafe {
+                self.current()
+                    .kernel
+                    .memory_mut()
+                    .write(parameter, &0i32.to_le_bytes())
+            } {
+                Ok(()) => 0,
+                Err(error) => error.as_result(),
+            }
+        } else if operation == crate::syscall::number::SCHED_SETPARAM
+            || operation == crate::syscall::number::SCHED_SETSCHEDULER
+        {
+            // Only the existing SCHED_OTHER policy and zero priority are supported.
+            // SAFETY: guest reads validate the pointer and length.
+            match unsafe { self.current().kernel.memory_mut().slice(parameter, 4) } {
+                Ok(bytes) if policy == 0 && bytes == [0, 0, 0, 0] => 0,
+                Ok(_) => Errno::Invalid.as_result(),
+                Err(error) => error.as_result(),
+            }
+        } else {
+            0
+        }; // SCHED_OTHER; real-time policy changes remain unsupported.
+        self.current().answer(answer);
+    }
+
+    // Session membership survives exec and is inherited by fork. There are no
+    // controlling terminals in this kernel, so setsid only changes membership.
+    fn session(&mut self, operation: i64, pid: i32) {
+        use crate::errno::Errno;
+        use crate::syscall::number;
+        let caller = self.current_pid();
+        let answer = if operation == number::SETSID {
+            if self
+                .containers
+                .iter()
+                .any(|entry| entry.process.kernel.process_group == caller)
+            {
+                Errno::Perm.as_result()
+            } else {
+                let kernel = &mut self.current().kernel;
+                kernel.session = caller;
+                kernel.process_group = caller;
+                i64::from(caller)
+            }
+        } else {
+            let target = if pid == 0 { caller } else { pid };
+            match self.containers.iter().find(|entry| entry.pid == target) {
+                Some(entry) => i64::from(if operation == number::GETSID {
+                    entry.process.kernel.session
+                } else {
+                    entry.process.kernel.process_group
+                }),
+                None => Errno::NoProcess.as_result(),
+            }
+        };
+        self.current().answer(answer);
     }
 
     /// `kill` aimed at somebody else.
@@ -921,9 +1010,35 @@ impl<'a, S: Store + Clone> System<'a, S> {
     /// is where it lives — a signal's meaning is a property of the process
     /// receiving it, which is why this could not be answered by the caller.
     fn signal_process(&mut self, pid: i32, signal: i32) {
-        let answer = match self.deliver(pid, signal) {
-            true => 0,
-            false => crate::errno::Errno::NoProcess.as_result(),
+        let caller = self.current_pid();
+        let group = self.current().kernel.process_group;
+        let targets: Vec<i32> = self
+            .containers
+            .iter()
+            .filter(|entry| {
+                if pid > 0 {
+                    entry.pid == pid
+                } else if pid == -1 {
+                    entry.pid != caller && entry.pid != 1
+                } else {
+                    i64::from(entry.process.kernel.process_group)
+                        == if pid == 0 {
+                            i64::from(group)
+                        } else {
+                            -i64::from(pid)
+                        }
+                }
+            })
+            .map(|entry| entry.pid)
+            .collect();
+        let mut delivered = false;
+        for target in targets {
+            delivered |= self.deliver(target, signal);
+        }
+        let answer = if delivered {
+            0
+        } else {
+            crate::errno::Errno::NoProcess.as_result()
         };
         self.current().answer(answer);
     }
@@ -1099,6 +1214,14 @@ impl<'a, S: Store + Clone> System<'a, S> {
     /// than reading them.
     fn finish_at(&mut self, index: usize, exit: Exit) -> Option<Exit> {
         let pid = self.containers[index].pid;
+        if self.containers[index].process.kernel.tracing() {
+            let line = format!("[{pid}] process finished: {exit:?}\n");
+            let _ = self.containers[index]
+                .process
+                .kernel
+                .store
+                .write(crate::paths::LOG_DEBUG, line.as_bytes());
+        }
         let status = match exit {
             Exit::Status(code) => Ending::Exited(code),
             // Died of something, which the parent hears about as a

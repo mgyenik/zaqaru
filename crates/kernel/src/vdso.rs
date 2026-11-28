@@ -264,7 +264,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         let mut canonical = self.timebase;
         if canonical.usable == 0 {
             let tsc = self.machine.tcb().map(|thread| thread.timestamp());
-            if let (Some(tsc), Some(realtime), Some(monotonic)) = (tsc, self.realtime(), self.monotonic()) {
+            if let (Some(tsc), Some(realtime), Some(monotonic)) = (tsc, self.realtime(), self.host_monotonic()) {
                 canonical = canonical.next(realtime, monotonic, tsc, 0);
             }
         }

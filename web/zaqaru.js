@@ -256,34 +256,39 @@ export class Edge {
       else this.waiting.push({ port, request, resolve, halfClose });
     });
   }
-  /// Opens a connection to `port` that stays open, as a terminal's does.
-  /// What the guest writes reaches `received` as it is written, and
-  /// `ended` is told once, when the guest closes. Answers a handle whose
-  /// `send(bytes)` delivers more to the guest and whose `close()` is the
-  /// page's end of file. Before the port is listened on, the connection
-  /// waits, and what is sent waits with it.
-  open(port, { received, ended }) {
-    if (!this.published.has(port)) throw `port ${port} is not published`;
-    const connection = { id: null, incoming: new Uint8Array(0), outgoing: [], closed: false, received, ended };
+  /// Opens a connection to `port` that stays open: a terminal's, or a
+  /// browser-side peer's. What the guest writes reaches `onData` as it is
+  /// written, and `onClose` is told once, when the guest closes; both run
+  /// outside the Wasm import, so a consumer cannot re-enter the guest while
+  /// it writes bytes. Answers a handle whose `send(bytes)` delivers more to
+  /// the guest and whose `close()` is the page's end of file. A published
+  /// port not yet listened on keeps the connection waiting, and what is
+  /// sent waits with it.
+  open(port, { onData = () => {}, onClose = () => {} } = {}) {
+    if (!this.published.has(port)) throw new Error(`port ${port} is not reachable`);
+    const connection = { id: null, incoming: new Uint8Array(0), outgoing: [], closed: false, ended: false, onData, onClose };
     const start = () => {
       connection.id = this.first + this.connections.length;
       this.connections.push(connection);
       this.events.push(`open ${connection.id} ${port} 127.0.0.1:${40000 + connection.id}`);
       if (connection.incoming.length) this.events.push(`data ${connection.id}`);
-      if (connection.eof) this.events.push(`eof ${connection.id}`);
+      if (connection.ended) this.events.push(`eof ${connection.id}`);
     };
     if (this.listening.has(port)) start();
     else this.waiting.push({ port, start });
     return {
-      send: (more) => {
-        const joined = new Uint8Array(connection.incoming.length + more.length);
+      send: (data) => {
+        if (connection.closed || connection.ended) throw new Error("connection is closed");
+        if (connection.incoming.length + data.length > 64 * 1024 * 1024) throw new Error("connection input exceeds 64 MiB");
+        const joined = new Uint8Array(connection.incoming.length + data.length);
         joined.set(connection.incoming);
-        joined.set(more, connection.incoming.length);
+        joined.set(data, connection.incoming.length);
         connection.incoming = joined;
         if (connection.id !== null) this.events.push(`data ${connection.id}`);
       },
       close: () => {
-        connection.eof = true;
+        if (connection.closed || connection.ended) return;
+        connection.ended = true;
         if (connection.id !== null) this.events.push(`eof ${connection.id}`);
       },
     };
@@ -333,16 +338,24 @@ export class Edge {
       const connection = this.connections[Number(which) - this.first];
       if (!connection) throw "a connection that is not open";
       if (leaf === "tx") {
-        if (connection.received) connection.received(data.slice());
-        else connection.outgoing.push(data.slice());
-      } else if (leaf === "ctl") {
-        if (connection.received) {
-          if (!connection.closed) {
-            connection.closed = true;
-            connection.ended?.();
-          }
-        } else if (!connection.closed) {
+        const copy = data.slice();
+        if (connection.onData) {
+          const receive = connection.onData;
+          queueMicrotask(() => receive(copy));
+        }
+        else connection.outgoing.push(copy);
+      }
+      else if (leaf === "ctl") {
+        if (!connection.closed) {
           connection.closed = true;
+          if (connection.onClose) {
+            connection.incoming = new Uint8Array();
+            const close = connection.onClose;
+            delete connection.onData;
+            delete connection.onClose;
+            queueMicrotask(close);
+            return path;
+          }
           const total = connection.outgoing.reduce((n, part) => n + part.length, 0);
           const response = new Uint8Array(total);
           let at = 0;
@@ -358,7 +371,13 @@ export class Edge {
     throw `${key(path)} is not writable`;
   }
   snapshot() {
-    return this;
+    // Replay reads come from the tape. Its writes must never reach live
+    // browser peers (especially a notebook's still-open WebSocket).
+    const replay = new Edge([...this.published]);
+    replay.load(this.save());
+    replay.write = (path, data) => text(path[2]) === "conn"
+      ? path : Edge.prototype.write.call(replay, path, data);
+    return replay;
   }
   /// What the guest knows of the edge: which ports it listens on, and how
   /// many connections it has been handed. Open connections are not saved —

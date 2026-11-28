@@ -963,8 +963,9 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
     ///
     /// Linux's rules, which programs depend on in detail: at most one
     /// argument after the interpreter and it is *not* split on spaces; the
-    /// script's own path is inserted as `argv[1]` while `argv[0]` stays
-    /// whatever the caller passed; and the whole thing nests, bounded,
+    /// interpreter becomes `argv[0]`, followed by the optional argument,
+    /// the script's path and the caller's arguments after `argv[0]`. The whole
+    /// thing nests, bounded,
     /// because a script naming itself is otherwise a loop with no bottom.
     fn interpreted_script(
         &mut self,
@@ -1009,12 +1010,10 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             // famously does not work.
             let argument = trimmed(argument);
             let script = core::mem::replace(&mut program, interpreter.to_vec());
-            let mut next: Vec<Vec<u8>> = vec![match rebuilt.first() {
-                // `argv[0]` stays what the caller passed, which is what a
-                // program printing its own name reports.
-                Some(first) => first.clone(),
-                None => interpreter.to_vec(),
-            }];
+            // Linux discards the caller's argv[0]. Python uses this name to
+            // derive sys.executable, so preserving the script here makes its
+            // subprocesses run the script again instead of the interpreter.
+            let mut next: Vec<Vec<u8>> = vec![interpreter.to_vec()];
             if !argument.is_empty() {
                 next.push(argument.to_vec());
             }
@@ -1163,7 +1162,9 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
                 backing: crate::space::Backing::Anonymous,
             };
             self.space
-                .map(&request, &mut |to| crate::syscall::grow_memory(machine, pages, enforcement, to))
+                .map(&request, &mut |to| {
+                    crate::syscall::grow_memory(machine, pages, enforcement, to)
+                })
                 .map_err(|_| Error::RegionOccupied {
                     top: program.top(),
                     data: module_data_base(),
@@ -1317,7 +1318,9 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         let enforcement = self.enforcement;
         let (address, fill) = self
             .space
-            .map(&request, &mut |to| crate::syscall::grow_memory(machine, pages, enforcement, to))
+            .map(&request, &mut |to| {
+                crate::syscall::grow_memory(machine, pages, enforcement, to)
+            })
             .map_err(|_| Error::StackTooSmall {
                 needed: STACK_BYTES,
                 region: 0,

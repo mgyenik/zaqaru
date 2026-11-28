@@ -39,6 +39,7 @@ pub mod machine;
 pub mod memory;
 pub mod mmap;
 pub mod mount;
+mod netlink;
 pub mod overlay;
 pub mod paths;
 pub mod pipe;

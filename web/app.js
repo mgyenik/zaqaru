@@ -1,3 +1,7 @@
+import { demos, mountApplication } from "./demos.mjs";
+const demoName = new URLSearchParams(location.search).get("demo");
+const demo = demos[demoName];
+
 // The page: a store browser with a time axis. The container is a StructFS
 // store; every panel is a read of one of its paths at the chosen instant,
 // and the panels themselves come from the store's own `meta` lens rather
@@ -28,6 +32,7 @@ const worker = new Worker("./worker.js", { type: "module" });
 const $ = (id) => document.getElementById(id);
 
 const LIVE_TICK = 4000000; // instructions per advance while playing a tape
+let lastPaint = 0; // when a demo's progress last redrew the events and lanes
 const FOLLOW_MS = 100; // live: how often the panels follow the running frontier
 
 let live = false;
@@ -59,6 +64,7 @@ let lastState = 0; // when the last state was drawn, by the page's clock
 let seekCost = 0; // ms the last seek took the worker, restoring aside
 let current = 0;
 let busy = false;
+let pausing = false; // live: a pause sent, and the worker not yet stopped
 let queued = null;
 let nextRequest = 0;
 let responses = 0;
@@ -336,7 +342,7 @@ worker.onmessage = (event) => {
       const where = message.listening.length ? `listening on ${message.listening.join(", ")}` : `publishing ${message.published.join(", ") || "no ports"}`;
       status(`${where} — send the request · loaded in ${(message.loading / 1000).toFixed(1)} s${message.inflated ? ` (${(message.inflated / 1000).toFixed(1)} s inflating)` : ""}`);
       // Nothing has happened yet: the edge box alone, until something has.
-      if (message.published.length) document.body.classList.add("opening");
+      if (message.published.length && !demo) document.body.classList.add("opening");
       // A terminal: open its session now, and run, so that whatever
       // answers on the port greets it.
       if (terminalPort) {
@@ -350,6 +356,11 @@ worker.onmessage = (event) => {
     rebuildEvents();
     renderEvents(true);
     drawLanes();
+    if (demo) {
+      mountApplication(worker, demoName).catch(error => $("status").textContent = String(error));
+      // The application answers only while the live run goes on.
+      if (!playing && finished === null) $("play").click();
+    }
     seek(origin);
     return;
   }
@@ -358,6 +369,7 @@ worker.onmessage = (event) => {
     // which the page answers by drawing the frontier now and then — and
     // the worker does not wait for.
     if (message.reply) busy = false;
+    if (message.stopped || message.finished !== null) pausing = false;
     if (message.checkpointing) checkpointing = { ...message.checkpointing, count: message.checkpoints };
     frontier = message.frontier;
     finished = message.finished;
@@ -367,10 +379,16 @@ worker.onmessage = (event) => {
     takeHubris(message.hubris);
     $("slider").max = frontier;
     status(`${message.listening.length ? `listening on ${message.listening.join(", ")}` : ""}${message.idle && finished === null ? " · idle" : ""}`);
-    extendEvents();
-    renderEvents(true);
-    drawCustomFilter();
-    drawLanes();
+    // A demo's application makes syscalls by the hundred thousand, and
+    // redrawing the events and lanes for every report starves the page
+    // the application itself runs in: at most once a second while it runs.
+    if (!demo || message.reply || message.stopped || finished !== null || performance.now() - lastPaint >= 1000) {
+      lastPaint = performance.now();
+      extendEvents();
+      renderEvents(true);
+      drawCustomFilter();
+      drawLanes();
+    }
     // Whether the panels were following the frontier, before a finish stops the play.
     const following = playing !== null;
     if (finished !== null) stop();
@@ -379,7 +397,7 @@ worker.onmessage = (event) => {
     } else if (following && (message.stopped || finished !== null)) follow();
     // At most a twentieth of the worker's time reading every panel, which
     // a busy board needs the rest of.
-    else if (following && !busy && performance.now() - lastState >= Math.max(FOLLOW_MS, 20 * seekCost)) follow();
+    else if (following && !busy && performance.now() - lastState >= Math.max(demo ? 1000 : FOLLOW_MS, 20 * seekCost)) follow();
     return;
   }
   // The USB devices the worker holds for the container: the page's grants.
@@ -404,6 +422,7 @@ worker.onmessage = (event) => {
     lastState = performance.now();
     seekCost = message.took ?? 0;
     render(message);
+    applicationState();
     if (!drain() && playing && !live) seek(current + playing);
     return;
   }
@@ -2260,10 +2279,26 @@ $("pathbar").onsubmit = async (event) => {
 
 // ---- controls ----------------------------------------------------------------
 
+function applicationState() {
+  const notice = $("application-state");
+  if (!notice) return;
+  const historical = current < frontier;
+  notice.textContent = historical
+    ? "Viewing container history. The application UI remains at the live frontier; press play to resume there."
+    : playing ? "Running in this debugger’s container. Application traffic stays in your browser."
+    : "Guest paused. Press play to continue application requests.";
+  const frame = $("application").querySelector("iframe");
+  if (frame) frame.inert = historical || !playing;
+}
+
 function stop() {
-  if (playing && live) worker.postMessage({ type: "pause" });
+  if (playing && live) {
+    pausing = true;
+    worker.postMessage({ type: "pause" });
+  }
   playing = null;
   $("play").textContent = "play";
+  applicationState();
 }
 
 $("slider").oninput = (event) => {
@@ -2313,7 +2348,7 @@ async function loadFiles(moduleFile, tapeFile, snapshotFile, every) {
   const snapshot = snapshotFile ? await snapshotFile.arrayBuffer() : null;
   const publish = $("publish").value.split(",").map((s) => Number(s.trim())).filter(Boolean);
   const budget = Number($("budget").value) / 100;
-  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish }, [module, tape, snapshot].filter(Boolean));
+  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish, demo: demo ? { ...demo, origin: location.origin, prefix: `/web/virtual/${demoName}/` } : null }, [module, tape, snapshot].filter(Boolean));
 }
 $("load").onclick = () => {
   const module = $("module").files[0];
@@ -2347,7 +2382,7 @@ window.zaqaruDebug = {
     return total;
   },
   get busy() {
-    return busy;
+    return busy || pausing;
   },
   get live() {
     return live;
@@ -2395,6 +2430,16 @@ window.zaqaruDebug = {
 // container; `&every=…` sets the checkpoint interval, and `&budget=…` the
 // most of a live run's time, in percent, checkpoints may take.
 const params = new URLSearchParams(location.search);
+$("demo").value = demo ? demoName : "";
+$("demo").onchange = () => { location.href = `./?demo=${$("demo").value}`; };
+$("reset").onclick = () => location.reload();
+if (demo) {
+  params.set("module", demo.module);
+  params.set("snapshot", demo.snapshot);
+  params.set("live", String(demo.port));
+  // Large notebook memories make frequent full-memory comparisons expensive.
+  if (!params.has("every")) params.set("every", "10000000000");
+}
 if (params.get("module")) {
   $("status").textContent = "fetching…";
   if (params.get("live") !== null) $("publish").value = params.get("live");

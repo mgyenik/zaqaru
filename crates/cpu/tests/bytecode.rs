@@ -836,7 +836,24 @@ fn indexed_loads_and_stores_agree() {
         a.movzx(rsi, byte_ptr(rbx + rcx * 1)).unwrap(); // LoadX scale 1, byte
         a.mov(r8, 7u64).unwrap();
         a.mov(word_ptr(rbx + r8 * 2 + 8), r9w).unwrap(); // StoreX scale 2, word
-        a.mov(r10, qword_ptr(rbx + r8 * 2 + 8), ).unwrap_or(());
+        a.mov(r10, qword_ptr(rbx + r8 * 2 + 8)).unwrap_or(());
+        a.syscall().unwrap();
+    });
+}
+
+#[test]
+fn lea_narrow_destinations_truncate_the_address() {
+    // zlib's circular-window arithmetic relies on a 32-bit LEA wrapping
+    // the sum. Keeping bit 32 turns a valid pointer into one 4 GiB away.
+    agree(|a, _| {
+        a.mov(rbx, 0xffff_fff0u64).unwrap();
+        a.mov(rcx, 0x40u64).unwrap();
+        a.lea(eax, dword_ptr(rbx + rcx)).unwrap();
+        a.lea(edx, dword_ptr(rbx + rcx + 8)).unwrap();
+        a.mov(r8, 0xabcd_1234_ffff_fff0u64).unwrap();
+        a.lea(r8d, dword_ptr(r8 + rcx)).unwrap();
+        a.mov(r9, 0xabcd_1234_0000_0000u64).unwrap();
+        a.lea(r9w, word_ptr(rbx + rcx + 8)).unwrap();
         a.syscall().unwrap();
     });
 }

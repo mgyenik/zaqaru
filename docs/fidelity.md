@@ -64,7 +64,7 @@ out, and leaving `msg_flags` alone is what once made nginx report
 
 | Call | Refused | Shape that needs it |
 | --- | --- | --- |
-| `kill` | a negative pid | a container has one process group, so there is nothing for the number to select |
+| `setpgid`, real-time scheduling policies | unsupported | sessions and process groups created by `setsid` are tracked; scheduling queries describe `SCHED_OTHER` with priority zero |
 | `clone` | a flag this kernel does not read | anything changing what the new thread *is* |
 | `prctl` | an option with no row (the number is in the first argument) | — |
 | `prlimit64` | changing a limit, or asking about a resource nothing here decides | a program that sizes something against a limit it just set |
@@ -142,3 +142,8 @@ grep -rc 'Fault::detailed(' --include=*.rs crates/kernel/src   # 30 sites
 ```
 
 If that number moves and this document does not, one of them is wrong.
+
+Route-netlink supports read-only `RTM_GETLINK`/`RTM_GETADDR` dumps for the
+guest IPv4 loopback interface. Multicast subscriptions, route changes and other
+netlink protocols are unsupported. Empty receives return `EAGAIN`; this metadata
+interface answers supported requests immediately.

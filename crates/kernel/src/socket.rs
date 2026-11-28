@@ -43,6 +43,7 @@ use crate::ring::End;
 pub mod family {
     pub const UNIX: i32 = 1;
     pub const INET: i32 = 2;
+    pub const NETLINK: i32 = 16;
 }
 
 /// `SOCK_STREAM`, and the two flags the type argument carries beside it.
@@ -268,6 +269,7 @@ pub struct Socket {
     pub references: u32,
     pub state: State,
     pub options: Options,
+    pub(crate) netlink: Option<crate::netlink::Netlink>,
 }
 
 /// Every socket in the container. See the module comment for why it is one
@@ -275,6 +277,7 @@ pub struct Socket {
 #[derive(Clone, Default, Debug)]
 pub struct Sockets {
     entries: Vec<Option<Socket>>,
+    next_ephemeral: u16,
 }
 
 impl Sockets {
@@ -288,6 +291,7 @@ impl Sockets {
             references: 1,
             state: State::Idle,
             options: Options::default(),
+            netlink: (family == family::NETLINK).then(crate::netlink::Netlink::default),
         };
         if let Some(free) = self.entries.iter().position(Option::is_none) {
             self.entries[free] = Some(socket);
@@ -404,13 +408,28 @@ impl Sockets {
     }
 
     /// A port nothing is using, for a `connect` from an unbound socket.
-    pub fn ephemeral(&self) -> Option<u16> {
-        (EPHEMERAL_FIRST..=EPHEMERAL_LAST).find(|port| {
-            !self.bound(&Address::Inet {
-                address: INADDR_LOOPBACK,
-                port: *port,
-            }) && !self.connected_from(*port)
-        })
+    pub fn ephemeral(&mut self) -> Option<u16> {
+        // Advance even if a caller immediately closes its reservation. Always
+        // choosing the lowest free port makes clients which reserve several
+        // distinct ports by bind(0)/getsockname/close loop forever.
+        let start = self.next_ephemeral.max(EPHEMERAL_FIRST);
+        let port = (start..=EPHEMERAL_LAST)
+            .chain(EPHEMERAL_FIRST..start)
+            .find(|port| {
+                !self.bound(&Address::Inet {
+                    address: INADDR_LOOPBACK,
+                    port: *port,
+                }) && !self.bound(&Address::Inet {
+                    address: INADDR_ANY,
+                    port: *port,
+                }) && !self.connected_from(*port)
+            })?;
+        self.next_ephemeral = if port == EPHEMERAL_LAST {
+            EPHEMERAL_FIRST
+        } else {
+            port + 1
+        };
+        Some(port)
     }
 
     fn connected_from(&self, port: u16) -> bool {
@@ -495,6 +514,9 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         let Some(socket) = sockets.get(id) else {
             return event::NVAL;
         };
+        if let Some(net) = &socket.netlink {
+            return event::OUT | if net.replies.is_empty() { 0 } else { event::IN };
+        }
         match &socket.state {
             // A listener is readable when something is waiting to be
             // accepted, which is how every event loop finds out.
@@ -547,12 +569,14 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
 
     /// `socket(2)`.
     ///
-    /// Two families, and the refusal for anything else is by name rather
-    /// than by silence: `AF_INET` reaches loopback and, when a port is
-    /// mapped, the edge; `AF_UNIX` reaches the filesystem. `AF_INET6`,
-    /// `AF_NETLINK` and `AF_PACKET` are each a different subsystem and each
-    /// would be a lie to accept.
-    pub(crate) fn make_socket(&mut self, arguments: crate::syscall::Arguments) -> crate::syscall::Outcome {
+    /// Unsupported families return an errno: `AF_INET` reaches loopback and, when a port is
+    /// mapped, the edge; `AF_UNIX` reaches the filesystem. `AF_INET6`
+    /// and `AF_PACKET` remain unsupported. `AF_NETLINK/NETLINK_ROUTE` supports
+    /// read-only discovery of the guest loopback interface.
+    pub(crate) fn make_socket(
+        &mut self,
+        arguments: crate::syscall::Arguments,
+    ) -> crate::syscall::Outcome {
         use crate::syscall::Outcome;
         let family = arguments.get(0) as i32;
         let requested = arguments.get(1) as i32;
@@ -566,11 +590,15 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
     /// The half `socket` and `socketpair` share.
     fn open_socket(&mut self, family: i32, requested: i32, protocol: i32) -> Result<i32, Errno> {
         use crate::file::open_flags;
-        if family != family::INET && family != family::UNIX {
+        if family != family::INET && family != family::UNIX && family != family::NETLINK {
             return Err(Errno::AddressFamily);
         }
         let kind = requested & kind::MASK;
-        if kind != kind::STREAM {
+        if if family == family::NETLINK {
+            !matches!(kind, 2 | 3)
+        } else {
+            kind != kind::STREAM
+        } {
             // Datagrams are a different object — a queue of messages rather
             // than a stream of bytes — and the traced stack never asks for
             // one. Refused by the errno Linux gives, not by a fault: a
@@ -949,6 +977,12 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         let Some(id) = self.socket_of(fd) else {
             return Outcome::Done(self.not_a_socket(fd));
         };
+        if self.netlink_socket(fd).is_some() {
+            return Outcome::Done(
+                self.netlink_bind(id, arguments.get(1) as u64, arguments.get(2) as u64)
+                    .map_or_else(|e| e.as_result(), |_| 0),
+            );
+        }
         let requested = match self.address_at(arguments.get(1) as u64, arguments.get(2) as u64) {
             Ok(requested) => requested,
             Err(errno) => return Outcome::Done(errno.as_result()),
@@ -971,7 +1005,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
                 let port = match port {
                     // Port zero means "pick one", which a server that binds
                     // before it knows its port relies on.
-                    0 => match self.sockets.borrow().ephemeral() {
+                    0 => match self.sockets.borrow_mut().ephemeral() {
                         Some(port) => port,
                         None => return Outcome::Done(Errno::AddressInUse.as_result()),
                     },
@@ -984,9 +1018,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
                 // already taken is `EADDRINUSE`, and `create` says `EEXIST`.
                 let vnode = match self.create_socket_node(arguments.get(1) as i64 + 2, 0o755) {
                     Ok(vnode) => vnode,
-                    Err(Errno::Exists) => {
-                        return Outcome::Done(Errno::AddressInUse.as_result())
-                    }
+                    Err(Errno::Exists) => return Outcome::Done(Errno::AddressInUse.as_result()),
                     Err(errno) => return Outcome::Done(errno.as_result()),
                 };
                 Address::Unix { vnode, path }
@@ -1077,11 +1109,9 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             Err(errno) => return Outcome::Done(errno.as_result()),
         };
         match self.sockets.borrow().get(id).map(|socket| &socket.state) {
-            Some(State::Connected(_)) => {
-                return Outcome::Done(Errno::AlreadyConnected.as_result())
-            }
+            Some(State::Connected(_)) => return Outcome::Done(Errno::AlreadyConnected.as_result()),
             Some(State::Listening { .. }) => {
-                return Outcome::Done(Errno::AlreadyConnected.as_result())
+                return Outcome::Done(Errno::AlreadyConnected.as_result());
             }
             None => return Outcome::Done(Errno::BadFile.as_result()),
             _ => {}
@@ -1281,6 +1311,24 @@ attach_endpoint(&mut self.rings.borrow_mut(), down, up);
             return Outcome::Done(self.not_a_socket(fd));
         };
         let peer = number == crate::syscall::number::GETPEERNAME;
+        if self.netlink_socket(fd).is_some() {
+            let port = if peer {
+                0
+            } else {
+                self.sockets
+                    .borrow()
+                    .get(id)
+                    .unwrap()
+                    .netlink
+                    .as_ref()
+                    .unwrap()
+                    .port
+            };
+            return Outcome::Done(
+                self.netlink_address(arguments.get(1) as u64, arguments.get(2) as u64, port)
+                    .map_or_else(|e| e.as_result(), |_| 0),
+            );
+        }
         let address = {
             let sockets = self.sockets.borrow();
             let Some(socket) = sockets.get(id) else {
@@ -1456,6 +1504,19 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             return Outcome::Done(Errno::Invalid.as_result());
         }
         let sending = number == crate::syscall::number::SENDTO;
+        if let Some(id) = self.netlink_socket(fd) {
+            return Outcome::Done(
+                self.netlink_transfer(
+                    id,
+                    sending,
+                    &[(buffer, count as u64)],
+                    flags,
+                    arguments.get(4) as u64,
+                    arguments.get(5) as u64,
+                )
+                .map_or_else(|e| e.as_result(), |(n, _)| n),
+            );
+        }
         let direction = match sending {
             true => End::Write,
             false => End::Read,
@@ -1559,6 +1620,44 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         let word = |offset: usize| {
             u64::from_le_bytes(header[offset..offset + 8].try_into().expect("eight bytes"))
         };
+        if let Some(id) = self.netlink_socket(fd) {
+            if word(24) > 1024 || (sending && word(40) != 0) {
+                return Outcome::Done(Errno::Invalid.as_result());
+            }
+            let mut vectors = Vec::new();
+            for index in 0..word(24) {
+                let mut bytes = [0; 16];
+                if self.pages.read(word(16) + index * 16, &mut bytes).is_err() {
+                    return Outcome::Done(Errno::Fault.as_result());
+                }
+                vectors.push((
+                    u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                    u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                ));
+            }
+            let length = if sending {
+                u32::from_le_bytes(header[8..12].try_into().unwrap()) as u64
+            } else {
+                at + 8
+            };
+            let result = self.netlink_transfer(id, sending, &vectors, flags, word(0), length);
+            return Outcome::Done(match result {
+                Ok((n, truncated)) => {
+                    if !sending
+                        && (self.pages.write(at + 40, &0u64.to_le_bytes()).is_err()
+                            || self
+                                .pages
+                                .write(at + 48, &(if truncated { 32u32 } else { 0 }).to_le_bytes())
+                                .is_err())
+                    {
+                        Errno::Fault.as_result()
+                    } else {
+                        n
+                    }
+                }
+                Err(error) => error.as_result(),
+            });
+        }
         // A *sender* with ancillary data is refused by name: the only thing
         // that arrives in it here is `SCM_RIGHTS` — descriptor passing,
         // which is not built — and a worker
@@ -1990,4 +2089,40 @@ fn peer_address(text: &[u8]) -> Option<Address> {
         address: packed,
         port: port.parse().ok()?,
     })
+}
+
+#[cfg(test)]
+mod ephemeral_tests {
+    use super::*;
+
+    #[test]
+    fn closed_reservations_do_not_repeat_the_same_port() {
+        let mut sockets = Sockets::default();
+        let mut ports = std::collections::BTreeSet::new();
+        for _ in 0..5 {
+            let id = sockets.create(family::INET, kind::STREAM);
+            let port = sockets.ephemeral().unwrap();
+            sockets.get_mut(id).unwrap().state = State::Bound(Address::Inet {
+                address: INADDR_LOOPBACK,
+                port,
+            });
+            assert!(ports.insert(port));
+            sockets.release(id);
+        }
+        let mut restored = sockets.clone();
+        assert_eq!(sockets.ephemeral(), restored.ephemeral());
+    }
+
+    #[test]
+    fn allocation_wraps_and_skips_bound_ports() {
+        let mut sockets = Sockets::default();
+        let id = sockets.create(family::INET, kind::STREAM);
+        sockets.get_mut(id).unwrap().state = State::Bound(Address::Inet {
+            address: INADDR_ANY,
+            port: EPHEMERAL_FIRST,
+        });
+        sockets.next_ephemeral = EPHEMERAL_LAST;
+        assert_eq!(sockets.ephemeral(), Some(EPHEMERAL_LAST));
+        assert_eq!(sockets.ephemeral(), Some(EPHEMERAL_FIRST + 1));
+    }
 }

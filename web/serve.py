@@ -1,6 +1,7 @@
 """Serve a waiting page immediately, then expose the validated local demo."""
 
 import argparse
+import errno
 import functools
 import html
 import http.server
@@ -79,16 +80,21 @@ def main():
             ("127.0.0.1", port), functools.partial(Handler, directory=str(repo))
         )
     except OSError as error:
-        print(f"Cannot serve on port {port}: {error}", file=sys.stderr)
-        return 1
-    url = (f"http://127.0.0.1:{port}/web/?module=demo/hello-django.wasm"
-           "&snapshot=demo/hello-django.snapshot&live=80")
+        if error.errno != errno.EADDRINUSE:
+            print(f"Cannot serve on port {port}: {error}", file=sys.stderr)
+            return 1
+        print(f"Port {port} is busy; choosing an available port.", flush=True)
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(Handler, directory=str(repo))
+        )
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/web/?demo=django"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"\nServing on port {port}\nOpen {url}", flush=True)
     print("Preparing demo assets; the page will reload when ready. Ctrl-C stops the server.\n", flush=True)
     build = None
     try:
-        command = ["sh", str(repo / "web/demo.sh")]
+        command = ["sh", str(repo / "web/demo.sh"), "--demo", "all"]
         if args.rebuild:
             command.append("--rebuild")
         build = subprocess.Popen(command, start_new_session=True,
@@ -108,7 +114,7 @@ def main():
             print(f"Demo build failed (exit {status}); stopping server.", file=sys.stderr)
             return 1
         ready.set()
-        print(f"\nDemo ready: {url}\nPress Send in the page to make a request.", flush=True)
+        print(f"\nDemos ready: {url}\nChoose Django or Jupyter Notebook in the page.", flush=True)
         threading.Event().wait()
     except KeyboardInterrupt:
         return 0

@@ -9,7 +9,7 @@ workflow runs `web/demo.sh`, checks the snapshot answers `GET /` with
 Django's page (`check-demo.mjs`), and deploys it beside the page and the
 landing page in `web/pages/`. Nothing built is committed.
 
-To build and serve the same debugger demo locally in one command:
+To build and serve the local Django/Jupyter demo selector in one command:
 
 ```sh
 bash web/serve.sh
@@ -19,10 +19,12 @@ The server starts and prints its full URL immediately. Open it while the demo
 builds: a waiting page reloads automatically once the snapshot is validated.
 The page shows the current stage, elapsed time and latest boot progress; the
 terminal prints a status update every ten seconds even during compression.
-Brotli quality 10 displays a rough two-minute estimate, not a measured percentage
-or a guaranteed completion time.
-Then press **Send**. An optional port argument changes
-the default 8000. Ctrl-C stops the server. This needs Docker running, Node and
+Snapshots use gzip for fast local builds. Choose **Django** or **Jupyter Notebook**
+in the selector; Jupyter opens an included notebook with executable Python cells.
+The iframe communicates with the container in a browser Worker, including its
+WebSocket channels. The local HTTP server serves static assets only.
+An optional port argument changes the default 8000; a busy default port selects
+an available port. Always use the full URL printed in the terminal. Ctrl-C stops the server. This needs Docker running, Node and
 Python 3. Rust, the Wasm linker and the Linux native build run inside the existing
 amd64 Docker toolchain, including on Apple Silicon; no host Rust installation is
 needed. Node boots and validates the generated Wasm locally.
@@ -34,7 +36,8 @@ The cache record is written only after validation succeeds. Artifacts from the
 older script require one build to establish this record.
 
 ```sh
-bash web/demo.sh                 # build everything, including compression; exit
+bash web/demo.sh --demo all      # build both demos, compress and validate; exit
+bash web/demo.sh --demo jupyter  # build only the notebook demo
 bash web/serve.sh                # serve cached artifacts; build only if needed
 bash web/serve.sh 8080           # choose a different port
 bash web/serve.sh --rebuild      # explicitly rebuild, then serve
@@ -44,7 +47,11 @@ Cached serving needs only Python 3. A rebuild also needs Docker and Node.
 Remote image tags and package indexes are not polled on launch; `--rebuild`
 reruns the build, subject to Docker's normal layer caching.
 
-To build the assets and serve them separately:
+The application iframe is part of the debugger pane matrix at `/web/?demo=django`
+or `/web/?demo=jupyter`, sharing its live container with every inspection pane.
+Use pause/play to control guest execution; historical inspection does not rewind
+the iframe’s browser state. The custom module loader remains at `/web/`. To build its Django
+assets and serve them separately:
 
     web/demo.sh                           # bakes demo/hello-django, boots it under Node, writes the snapshot
     python3 -m http.server -d . 8000
@@ -114,3 +121,6 @@ the nearest checkpoint at or before it and runs, interpreted, to the exact
 instruction. Everything the page shows is a
 read of the container's own store — the isotope Server Protocol — through
 `/iso/server`.
+
+The notebook bridge, validation commands and current limits are described in
+[the Jupyter demo documentation](../docs/jupyter-demo.md).

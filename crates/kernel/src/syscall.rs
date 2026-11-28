@@ -52,6 +52,10 @@ pub mod number {
     pub const GETEUID: i64 = 107;
     pub const GETEGID: i64 = 108;
     pub const GETPPID: i64 = 110;
+    pub const GETPGRP: i64 = 111;
+    pub const SETSID: i64 = 112;
+    pub const GETPGID: i64 = 121;
+    pub const GETSID: i64 = 124;
     pub const TIME: i64 = 201;
     pub const SENDFILE: i64 = 40;
     pub const CLONE: i64 = 56;
@@ -74,6 +78,12 @@ pub mod number {
     pub const SOCKET: i64 = 41;
     pub const SCHED_YIELD: i64 = 24;
     pub const SCHED_GETAFFINITY: i64 = 204;
+    pub const SCHED_SETPARAM: i64 = 142;
+    pub const SCHED_GETPARAM: i64 = 143;
+    pub const SCHED_SETSCHEDULER: i64 = 144;
+    pub const SCHED_GETSCHEDULER: i64 = 145;
+    pub const SCHED_GET_PRIORITY_MAX: i64 = 146;
+    pub const SCHED_GET_PRIORITY_MIN: i64 = 147;
     pub const MBIND: i64 = 237;
     pub const SET_MEMPOLICY: i64 = 238;
     pub const GET_MEMPOLICY: i64 = 239;
@@ -220,6 +230,12 @@ pub mod number {
             SOCKET => "socket",
             SCHED_YIELD => "sched_yield",
             SCHED_GETAFFINITY => "sched_getaffinity",
+            SCHED_SETPARAM => "sched_setparam",
+            SCHED_GETPARAM => "sched_getparam",
+            SCHED_SETSCHEDULER => "sched_setscheduler",
+            SCHED_GETSCHEDULER => "sched_getscheduler",
+            SCHED_GET_PRIORITY_MAX => "sched_get_priority_max",
+            SCHED_GET_PRIORITY_MIN => "sched_get_priority_min",
             MBIND => "mbind",
             SET_MEMPOLICY => "set_mempolicy",
             GET_MEMPOLICY => "get_mempolicy",
@@ -353,6 +369,10 @@ pub mod number {
             GETEUID => "geteuid",
             GETEGID => "getegid",
             GETPPID => "getppid",
+            GETPGRP => "getpgrp",
+            SETSID => "setsid",
+            GETPGID => "getpgid",
+            GETSID => "getsid",
             TIME => "time",
             SENDFILE => "sendfile",
             CLONE => "clone",
@@ -496,7 +516,20 @@ pub enum Request {
         options: i32,
     },
     /// A signal for a *different* process, which only the table can find.
-    Kill { pid: i32, signal: i32 },
+    Kill {
+        pid: i32,
+        signal: i32,
+    },
+    Session {
+        operation: i64,
+        pid: i32,
+    },
+    Scheduling {
+        operation: i64,
+        tid: i32,
+        policy: i32,
+        parameter: u64,
+    },
     /// This process, running a different program. The strings are owned
     /// because the memory they were read from is what `exec` replaces.
     Execute {
@@ -618,6 +651,8 @@ pub struct Kernel<'a, S: Store, M: Machine> {
     /// the parent that just created it.
     pub pid: i32,
     pub parent: i32,
+    pub process_group: i32,
+    pub session: i32,
     /// Who this process is running as, and what mask it creates files with.
     ///
     /// A constant zero until the traced nginx dropped privileges — see
@@ -642,6 +677,7 @@ pub struct Kernel<'a, S: Store, M: Machine> {
     /// answers from the same arithmetic the vDSO does — a guest that calls
     /// one and a guest that calls the other must not see two clocks.
     pub timebase: crate::vdso::Timebase,
+    /// Raw host monotonic time sampled with the published vDSO base.
     /// The interval timer `setitimer(ITIMER_REAL)` armed, if any.
     ///
     /// Per process rather than per thread, which is what `ITIMER_REAL`
@@ -933,6 +969,8 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             // Linux answers zero for a process whose parent is outside its
             // namespace — which is exactly this case.
             parent: 0,
+            process_group: PROCESS_ID as i32,
+            session: PROCESS_ID as i32,
             files: crate::fd::FdTable::with_standard_streams(),
             owners: std::collections::BTreeMap::new(),
             vdso: None,
@@ -1353,6 +1391,8 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             // than by a zero nothing notices.
             pid: self.pid,
             parent: self.pid,
+            process_group: self.process_group,
+            session: self.session,
             // Inherited across a fork, which is what makes an nginx worker
             // run as the user its master became.
             identity: self.identity,
@@ -1486,6 +1526,8 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             // `exec` transparent to whoever is waiting.
             pid: self.pid,
             parent: self.parent,
+            process_group: self.process_group,
+            session: self.session,
             // Kept across an exec. A set-user-id binary would change it
             // here, and this image has none — every file in a baked image
             // has the mode the bake recorded, and nothing sets that bit.
@@ -1859,33 +1901,20 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
     /// A zero process id means "this process group", which for a container
     /// with one process is the same process.
     fn kill(&mut self, arguments: Arguments) -> Outcome {
-        let target = arguments.get(0);
+        let target = i64::from(arguments.get(0) as i32);
         let signal = arguments.get(1);
         if !(0..=64).contains(&signal) {
             return Outcome::Done(Errno::Invalid.as_result());
         }
-        // Zero means the caller's process group, and a container has one —
-        // so it means the caller, which is what it has always meant here.
-        if target == 0 || target == i64::from(self.pid) {
+        // Self-directed signals need no table lookup; groups are resolved by
+        // the system against membership inherited by fork and retained by exec.
+        if target == i64::from(self.pid) {
             // Signal zero asks whether the process exists and sends
             // nothing, which is how every `kill -0` liveness check works.
             if signal == 0 {
                 return Outcome::Done(0);
             }
             return self.raise_at_process(signal, number::KILL, arguments);
-        }
-        if target < 0 {
-            // A process group, or every process the caller may signal. Both
-            // need a grouping this container does not have — there is one
-            // group — and answering as though `-1` meant "the caller" would
-            // be a plausible wrong answer to a shell cleaning up.
-            return Outcome::Fault(Fault::detailed(
-                number::KILL,
-                arguments,
-                "a negative target, which names a process group — and a \
-                 container has one group, so there is nothing here for the \
-                 number to select",
-            ));
         }
         let Ok(pid) = i32::try_from(target) else {
             return Outcome::Done(Errno::NoProcess.as_result());
@@ -2379,9 +2408,7 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             number::LISTEN => self.listen(arguments),
             number::CONNECT => self.connect(arguments),
             number::ACCEPT | number::ACCEPT4 => self.accept(number, arguments),
-            number::GETSOCKNAME | number::GETPEERNAME => {
-                self.socket_address(number, arguments)
-            }
+            number::GETSOCKNAME | number::GETPEERNAME => self.socket_address(number, arguments),
             number::SETSOCKOPT => self.setsockopt(arguments),
             number::GETSOCKOPT => self.getsockopt(arguments),
             number::SENDTO | number::RECVFROM => self.send_receive(number, arguments),
@@ -2393,6 +2420,31 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             // costs a spin-wait built on it is the rest of its quantum.
             number::SCHED_YIELD => Outcome::Done(0),
             number::SCHED_GETAFFINITY => self.sched_getaffinity(arguments),
+            number::SCHED_SETPARAM
+            | number::SCHED_GETPARAM
+            | number::SCHED_GETSCHEDULER
+            | number::SCHED_SETSCHEDULER => Outcome::Process(Request::Scheduling {
+                operation: number,
+                tid: arguments.get(0) as i32,
+                policy: if number == number::SCHED_SETSCHEDULER {
+                    arguments.get(1) as i32
+                } else {
+                    0
+                },
+                parameter: arguments.get(if number == number::SCHED_SETSCHEDULER {
+                    2
+                } else {
+                    1
+                }) as u64,
+            }),
+            number::SCHED_GET_PRIORITY_MAX | number::SCHED_GET_PRIORITY_MIN => {
+                // The deterministic scheduler has normal, zero-priority threads.
+                Outcome::Done(if arguments.get(0) == 0 {
+                    0
+                } else {
+                    Errno::Invalid.as_result()
+                })
+            }
             number::MBIND | number::SET_MEMPOLICY | number::GET_MEMPOLICY => {
                 Outcome::Done(Errno::NoSys.as_result())
             }
@@ -2481,9 +2533,7 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             number::FCNTL => self.fcntl(arguments),
             number::PIPE | number::PIPE2 => self.make_pipe(number, arguments),
             number::POLL | number::PPOLL => self.poll(number, arguments),
-            number::EPOLL_CREATE | number::EPOLL_CREATE1 => {
-                self.epoll_create(number, arguments)
-            }
+            number::EPOLL_CREATE | number::EPOLL_CREATE1 => self.epoll_create(number, arguments),
             number::EPOLL_CTL => self.epoll_control(arguments),
             number::EVENTFD2 => self.make_eventfd(arguments),
             number::TIMERFD_CREATE => self.timerfd_create(arguments),
@@ -2560,6 +2610,13 @@ impl<'a, S: Store, M: Machine> Kernel<'a, S, M> {
             // first in its own namespace, which is what makes the answer a
             // constant rather than something to derive.
             number::GETPID => Outcome::Done(i64::from(self.pid)),
+            number::GETPGRP => Outcome::Done(i64::from(self.process_group)),
+            number::SETSID | number::GETPGID | number::GETSID => {
+                Outcome::Process(Request::Session {
+                    operation: number,
+                    pid: arguments.get(0) as i32,
+                })
+            }
             // Not the same number once there is more than one thread, which
             // is the whole reason glibc asks: `pthread_self` and every
             // recursive mutex compare them.
@@ -3939,9 +3996,8 @@ impl Disposition {
     }
 
     fn from_bytes(bytes: &[u8]) -> Self {
-        let word = |at: usize| {
-            u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
-        };
+        let word =
+            |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
         Self {
             handler: word(0),
             flags: word(8),

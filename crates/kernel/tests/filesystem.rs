@@ -4583,3 +4583,20 @@ fn repeated_churn_does_not_grow_the_writable_layer() {
         "thirty-two rounds of write-and-delete grew the layer"
     );
 }
+
+#[test]
+fn relative_lookup_follows_a_copied_up_working_directory() {
+    let mut fixture = fixture("cwd-copy-up-lookup");
+    let directory = fixture.arena.path("/etc");
+    assert_eq!(fixture.call(number::CHDIR, [directory, 0, 0, 0, 0, 0]), 0);
+    let fd = fixture.open("fresh", open_flags::WRITE_ONLY | open_flags::CREATE);
+    assert!(fd >= 0);
+    let message = fixture.arena.place(b"saved");
+    assert_eq!(fixture.call(number::WRITE, [fd, message, 5, 0, 0, 0]), 5);
+    assert_eq!(fixture.call(number::CLOSE, [fd, 0, 0, 0, 0, 0]), 0);
+    let reader = fixture.open("fresh", open_flags::READ_ONLY);
+    assert!(reader >= 0, "relative reopen failed: {reader}");
+    let buffer = fixture.arena.buffer(5);
+    assert_eq!(fixture.call(number::READ, [reader, buffer, 5, 0, 0, 0]), 5);
+    assert_eq!(fixture.arena.read(buffer, 5), b"saved");
+}
