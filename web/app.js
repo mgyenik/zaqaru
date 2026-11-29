@@ -1,6 +1,15 @@
 import { demos, mountApplication } from "./demos.mjs";
 const demoName = new URLSearchParams(location.search).get("demo");
 const demo = demos[demoName];
+// A demo with an application in a frame (Django, Jupyter), not a board's
+// terminal (Hubris, Doom).
+const webDemo = demo && !demo.terminal ? demo : null;
+// One of the pages the demo shell (demos.html) keeps side by side: it
+// switches between them, and is told when this one is shown or hidden.
+const embedded = window.parent !== window && new URLSearchParams(location.search).has("embedded");
+function tellShell(message) {
+  if (embedded) window.parent.postMessage({ ...message, demo: demoName ?? "" }, location.origin);
+}
 
 // The page: a store browser with a time axis. The container is a StructFS
 // store; every panel is a read of one of its paths at the chosen instant,
@@ -342,7 +351,7 @@ worker.onmessage = (event) => {
       const where = message.listening.length ? `listening on ${message.listening.join(", ")}` : `publishing ${message.published.join(", ") || "no ports"}`;
       status(`${where} — send the request · loaded in ${(message.loading / 1000).toFixed(1)} s${message.inflated ? ` (${(message.inflated / 1000).toFixed(1)} s inflating)` : ""}`);
       // Nothing has happened yet: the edge box alone, until something has.
-      if (message.published.length && !demo) document.body.classList.add("opening");
+      if (message.published.length && !webDemo) document.body.classList.add("opening");
       // A terminal: open its session now, and run, so that whatever
       // answers on the port greets it.
       if (terminalPort) {
@@ -356,8 +365,8 @@ worker.onmessage = (event) => {
     rebuildEvents();
     renderEvents(true);
     drawLanes();
-    if (demo) {
-      mountApplication(worker, demoName).catch(error => $("status").textContent = String(error));
+    if (webDemo) {
+      mountApplication(worker, demoName, () => tellShell({ type: "zaqaru-ready" })).catch(error => $("status").textContent = String(error));
       // The application answers only while the live run goes on.
       if (!playing && finished === null) $("play").click();
     }
@@ -382,7 +391,7 @@ worker.onmessage = (event) => {
     // A demo's application makes syscalls by the hundred thousand, and
     // redrawing the events and lanes for every report starves the page
     // the application itself runs in: at most once a second while it runs.
-    if (!demo || message.reply || message.stopped || finished !== null || performance.now() - lastPaint >= 1000) {
+    if (!webDemo || message.reply || message.stopped || finished !== null || performance.now() - lastPaint >= 1000) {
       lastPaint = performance.now();
       extendEvents();
       renderEvents(true);
@@ -397,7 +406,7 @@ worker.onmessage = (event) => {
     } else if (following && (message.stopped || finished !== null)) follow();
     // At most a twentieth of the worker's time reading every panel, which
     // a busy board needs the rest of.
-    else if (following && !busy && performance.now() - lastState >= Math.max(demo ? 1000 : FOLLOW_MS, 20 * seekCost)) follow();
+    else if (following && !busy && performance.now() - lastState >= Math.max(webDemo ? 1000 : FOLLOW_MS, 20 * seekCost)) follow();
     return;
   }
   // The USB devices the worker holds for the container: the page's grants.
@@ -1026,8 +1035,9 @@ function makeEdgePanel() {
 // writes appears as it is written — which is as the frontier runs into it,
 // so the page plays while a session is open.
 
-const terminalPort = Number(new URLSearchParams(location.search).get("terminal")) || null;
+const terminalPort = Number(new URLSearchParams(location.search).get("terminal")) || demo?.terminal || null;
 let terminalId = null;
+let terminalReady = false;
 const terminalHistory = [];
 let terminalRecall = 0;
 
@@ -1178,6 +1188,11 @@ function terminalWrite(text) {
   });
   const out = $("term-out");
   out.textContent += text;
+  // The bench's first prompt: what a board demo is ready at.
+  if (!terminalReady && /(^|\n)\$ /.test(out.textContent)) {
+    terminalReady = true;
+    tellShell({ type: "zaqaru-ready" });
+  }
   if (examplesStale && /(^|\n)\$ /.test(text)) {
     examplesStale = false;
     listExamples();
@@ -2348,7 +2363,7 @@ async function loadFiles(moduleFile, tapeFile, snapshotFile, every) {
   const snapshot = snapshotFile ? await snapshotFile.arrayBuffer() : null;
   const publish = $("publish").value.split(",").map((s) => Number(s.trim())).filter(Boolean);
   const budget = Number($("budget").value) / 100;
-  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish, demo: demo ? { ...demo, origin: location.origin, prefix: `/web/virtual/${demoName}/` } : null }, [module, tape, snapshot].filter(Boolean));
+  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish, demo: webDemo ? { ...webDemo, origin: location.origin, prefix: `/web/virtual/${demoName}/` } : null }, [module, tape, snapshot].filter(Boolean));
 }
 $("load").onclick = () => {
   const module = $("module").files[0];
@@ -2358,6 +2373,10 @@ $("load").onclick = () => {
 
 // For a test driving the page from outside.
 window.zaqaruDebug = {
+  // Live: the frontier runs on its own (an idle bench retires nothing).
+  get playing() {
+    return playing !== null;
+  },
   get memory() {
     return memoryView;
   },
@@ -2431,15 +2450,47 @@ window.zaqaruDebug = {
 // most of a live run's time, in percent, checkpoints may take.
 const params = new URLSearchParams(location.search);
 $("demo").value = demo ? demoName : "";
-$("demo").onchange = () => { location.href = `./?demo=${$("demo").value}`; };
+$("demo").onchange = () => {
+  if (embedded) {
+    // The shell has every demo's page; this one stays as it is.
+    tellShell({ type: "zaqaru-switch", to: $("demo").value });
+    $("demo").value = demo ? demoName : "";
+  } else location.href = `./?demo=${$("demo").value}`;
+};
+// A demo not built (see web/demo_build.py) cannot be chosen.
+for (const [name, { module }] of Object.entries(demos)) {
+  fetch(module, { method: "HEAD" }).then((r) => r.ok, () => false).then((built) => {
+    const option = $("demo").querySelector(`option[value="${name}"]`);
+    if (!built && option && name !== demoName) {
+      option.disabled = true;
+      option.textContent += " (not built)";
+    }
+  });
+}
 $("reset").onclick = () => location.reload();
 if (demo) {
   params.set("module", demo.module);
-  params.set("snapshot", demo.snapshot);
+  if (demo.snapshot) params.set("snapshot", demo.snapshot);
   params.set("live", String(demo.port));
   // Large notebook memories make frequent full-memory comparisons expensive.
-  if (!params.has("every")) params.set("every", "10000000000");
+  if (webDemo && !params.has("every")) params.set("every", "10000000000");
 }
+
+// Hidden by the shell, the guest pauses, and is run again when shown if
+// it was running: a demo nobody is looking at costs nothing.
+let resumeOnShow = false;
+window.addEventListener("message", (event) => {
+  if (!embedded || event.source !== window.parent || event.data?.type !== "zaqaru-visible") return;
+  if (!event.data.visible) {
+    if (playing) {
+      resumeOnShow = true;
+      stop();
+    }
+  } else if (resumeOnShow) {
+    resumeOnShow = false;
+    if (!playing && finished === null) $("play").click();
+  }
+});
 if (params.get("module")) {
   $("status").textContent = "fetching…";
   if (params.get("live") !== null) $("publish").value = params.get("live");

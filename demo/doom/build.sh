@@ -85,5 +85,10 @@ echo "build: the module"
 linux '"$T/release/zaqaru" bake "$W/bench.tar" -o "$W/doom.wasm"'
 mv "$work/doom.wasm" "$out/doom.wasm"
 rm -f "$work/bench.tar"
+
+# And that what was written plays: a new game started from the menu, and
+# the panel shown frames of it.
+echo "build: checking the module"
+node "$here/check.mjs" "$out/doom.wasm" 30 >/dev/null
 echo "bench in $out/doom.wasm"
 echo "serve the repository and open web/?module=$(basename "$out")/doom.wasm&live=80&terminal=80"

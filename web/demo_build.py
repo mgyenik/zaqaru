@@ -1,12 +1,20 @@
-"""Cache the complete validated demo against local inputs and artifact hashes."""
+"""Cache the complete validated demos against local inputs and artifact hashes."""
 
 import argparse
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+
+DEMOS = ("django", "jupyter", "hubris", "doom")
+
+# The Hubris the board demos are built from: the `doom` branch of the fork,
+# which is Hubris's master and the Doom app on it.
+HUBRIS_REMOTE = os.environ.get("ZAQARU_HUBRIS_REMOTE", "https://github.com/akesling/hubris.git")
+HUBRIS_COMMIT = "948b315b374466758e20fa304d994b9788c2ba84"
 
 
 def digest(path):
@@ -17,22 +25,51 @@ def digest(path):
     return value.hexdigest()
 
 
+def wad(repo):
+    """The shareware Doom WAD: DOOM_WAD, or demo/doom/doom1.wad. Not in the
+    repository, so a build without one leaves Doom out."""
+    path = Path(os.environ.get("DOOM_WAD", repo / "demo/doom/doom1.wad"))
+    return path if path.is_file() else None
+
+
+def output(repo, demo):
+    return repo / "web/demo" / ("" if demo == "django" else demo)
+
+
 def inputs(repo, demo="django"):
     paths = {repo / name for name in (
-        "Cargo.toml", "Cargo.lock", "tools/microbench/Dockerfile",
-        "web/demo-build.sh", "web/demo_build.py", "web/preboot.mjs",
-        "web/check-demo.mjs",
+        "Cargo.toml", "Cargo.lock", "web/demo_build.py",
     )}
+    directories = ["crates"]
+    if demo in ("django", "jupyter"):
+        paths.update(repo / name for name in (
+            "tools/microbench/Dockerfile", "web/demo-build.sh", "web/preboot.mjs", "web/check-demo.mjs"))
+        directories.append("demo/hello-django" if demo == "django" else "demo/jupyter")
+    else:
+        directories.append("demo/hubris")
+        if demo == "doom":
+            directories.append("demo/doom")
     if demo == "jupyter":
         paths.update(repo / name for name in ("web/check-jupyter.mjs", "web/virtual-runtime.mjs", "web/virtual-network.mjs"))
-    for directory in ("crates", "demo/hello-django" if demo == "django" else "demo/jupyter"):
+    for directory in directories:
         paths.update(path for path in (repo / directory).rglob("*")
-                     if path.is_file() and "target" not in path.parts)
-    paths.update((repo / "web").glob("*.js"))
-    return {str(path.relative_to(repo)): digest(path) for path in sorted(paths)}
+                     if path.is_file() and "target" not in path.parts and path.suffix != ".wad")
+    if demo in ("django", "jupyter"):
+        paths.update((repo / "web").glob("*.js"))
+    else:
+        # The host the bench's check runs under; the page has no part in it.
+        paths.add(repo / "web/zaqaru.js")
+    record = {str(path.relative_to(repo)): digest(path) for path in sorted(paths)}
+    if demo in ("hubris", "doom"):
+        record["hubris"] = HUBRIS_COMMIT
+    if demo == "doom":
+        record["doom1.wad"] = digest(wad(repo))
+    return record
 
 
 def artifacts(repo, out, demo="django"):
+    if demo in ("hubris", "doom"):
+        return {"module": out / f"{demo}.wasm"}
     name = "hello-django" if demo == "django" else "jupyter"
     return {"module": out / f"{name}.wasm",
             "snapshot": out / f"{name}.snapshot",
@@ -48,38 +85,96 @@ def current(repo, out, fingerprint, demo="django"):
         return False
 
 
+def hubris_checkout(repo):
+    """A checkout of Hubris at HUBRIS_COMMIT, kept between builds so that its
+    target directory is; anything else in it is put back."""
+    path = repo / "target-demo/hubris"
+    git = lambda *args: subprocess.run(["git", "-C", str(path), *args], check=True)
+    if not (path / ".git").exists():
+        print(f"demo-progress: Cloning Hubris from {HUBRIS_REMOTE}", flush=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--no-checkout", HUBRIS_REMOTE, str(path)], check=True)
+    head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != HUBRIS_COMMIT:
+        if subprocess.run(["git", "-C", str(path), "cat-file", "-e", HUBRIS_COMMIT + "^{commit}"],
+                          stderr=subprocess.DEVNULL).returncode:
+            git("fetch", "-q", "origin", HUBRIS_COMMIT)
+        git("checkout", "-q", "--force", "--detach", HUBRIS_COMMIT)
+    git("clean", "-q", "-fd")
+    return path
+
+
+def build_command(repo, out, demo):
+    if demo in ("django", "jupyter"):
+        return ["sh", str(repo / "web/demo-build.sh"), str(out), demo], {}
+    hubris = str(hubris_checkout(repo))
+    # The bench's replay and idle checks take minutes each; the launcher
+    # checks that the bench answers.
+    env = {"QUICK_CHECK": "1"}
+    if demo == "hubris":
+        return ["sh", str(repo / "demo/hubris/build.sh"), hubris, str(out)], env
+    env["HUMILITY"] = str(output(repo, "hubris") / "hubris-build/bench/humility")
+    return ["sh", str(repo / "demo/doom/build.sh"), hubris, str(wad(repo)), str(out)], env
+
+
+def run(command, env, demo):
+    """Runs a build, relaying the board builds' own `build: …` steps as the
+    launcher's progress."""
+    process = subprocess.Popen(command, env={**os.environ, **env}, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, errors="replace")
+    for line in process.stdout:
+        if line.startswith("build: "):
+            line = f"demo-progress: {demo.capitalize()}: {line.removeprefix('build: ')}"
+        print(line, end="", flush=True)
+    return process.wait()
+
+
 def main():
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", nargs="?", type=Path)
-    parser.add_argument("--demo", choices=("django", "jupyter", "all"), default="django")
+    parser.add_argument("--demo", choices=(*DEMOS, "all"), default="django")
     parser.add_argument("--rebuild", action="store_true", help="force a build even when cached")
     args = parser.parse_args()
     if args.demo == "all":
         if args.out:
             parser.error("an output directory requires a single --demo")
-        for demo in ("django", "jupyter"):
-            status = build(repo, repo / "web/demo" / ("jupyter" if demo == "jupyter" else ""), demo, args.rebuild)
-            if status:
+        for demo in DEMOS:
+            if demo == "doom" and not wad(repo):
+                print("No Doom WAD (demo/doom/doom1.wad, or DOOM_WAD): leaving Doom out.", flush=True)
+                continue
+            status = build(repo, output(repo, demo), demo, args.rebuild)
+            # The board demos need Hubris's toolchain as well: without it,
+            # the others are still served, and the page leaves them out.
+            if status and demo in ("hubris", "doom"):
+                print(f"The {demo} demo did not build; serving the others without it.", flush=True)
+            elif status:
                 return status
         return 0
-    out = (args.out or repo / "web/demo" / ("jupyter" if args.demo == "jupyter" else "")).resolve()
+    if args.demo == "doom" and not wad(repo):
+        parser.error("Doom needs the shareware WAD at demo/doom/doom1.wad, or named by DOOM_WAD")
+    if args.demo == "doom" and not (output(repo, "hubris") / "hubris-build/bench/humility").exists():
+        # Doom's bench takes the Hubris bench's Humility.
+        status = build(repo, output(repo, "hubris"), "hubris", False)
+        if status:
+            return status
+    out = (args.out or output(repo, args.demo)).resolve()
     return build(repo, out, args.demo, args.rebuild)
 
 
 def build(repo, out, demo, rebuild):
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".build.lock").open("w") as lock:
-        print("demo-progress: Checking cached demo artifacts", flush=True)
+        print(f"demo-progress: Checking cached {demo} artifacts", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)
         fingerprint = inputs(repo, demo)
         if not rebuild and current(repo, out, fingerprint, demo):
-            print("Using cached validated demo; skipping build, boot and compression.", flush=True)
+            print(f"Using cached validated {demo} demo; skipping its build.", flush=True)
             return 0
         # Failed or interrupted builds must never leave a valid cache marker.
         (out / "build.json").unlink(missing_ok=True)
-        result = subprocess.run(["sh", str(repo / "web/demo-build.sh"), str(out), demo])
-        if result.returncode:
+        command, env = build_command(repo, out, demo)
+        if run(command, env, demo):
             return 1
         if inputs(repo, demo) != fingerprint:
             print("Build inputs changed during the build; rerun to create a valid cache.", file=sys.stderr)
@@ -89,7 +184,7 @@ def build(repo, out, demo, rebuild):
         temporary = out / "build.json.tmp"
         temporary.write_text(json.dumps(record, indent=2) + "\n")
         temporary.replace(out / "build.json")
-        print("Validated demo cached, including its compressed snapshot.", flush=True)
+        print(f"Validated {demo} demo cached.", flush=True)
         return 0
 
 

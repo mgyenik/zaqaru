@@ -36,8 +36,9 @@ The cache record is written only after validation succeeds. Artifacts from the
 older script require one build to establish this record.
 
 ```sh
-bash web/demo.sh --demo all      # build both demos, compress and validate; exit
+bash web/demo.sh --demo all      # build every demo, compress and validate; exit
 bash web/demo.sh --demo jupyter  # build only the notebook demo
+bash web/demo.sh --demo hubris   # build only the Hubris bench
 bash web/serve.sh                # serve cached artifacts; build only if needed
 bash web/serve.sh 8080           # choose a different port
 bash web/serve.sh --rebuild      # explicitly rebuild, then serve
@@ -47,8 +48,26 @@ Cached serving needs only Python 3. A rebuild also needs Docker and Node.
 Remote image tags and package indexes are not polled on launch; `--rebuild`
 reruns the build, subject to Docker's normal layer caching.
 
-The application iframe is part of the debugger pane matrix at `/web/?demo=django`
-or `/web/?demo=jupyter`, sharing its live container with every inspection pane.
+The launcher opens `/web/demos.html`, which holds all four demos (Django, the
+Jupyter notebook, the Hubris bench and Doom) and switches between them with the
+page's demo picker. Each demo is a debugger page of its own, kept alive: the
+one asked for loads first, and once it is ready the others start one at a time
+behind it, run until they are ready, and pause. A switch then shows another
+page that is already running, pausing the guest left and resuming the one shown,
+so it takes no time. "reset" reloads only the demo shown.
+
+The Hubris and Doom benches are built from Hubris at a pinned commit of the
+`doom` branch of github.com/akesling/hubris (`HUBRIS_COMMIT` in
+`web/demo_build.py`), cloned into `target-demo/hubris`; building them also needs
+Hubris's own Rust toolchain on the host. Doom needs the shareware WAD at
+`demo/doom/doom1.wad` (or named by `DOOM_WAD`), which is not in the repository;
+without it the launcher leaves Doom out. The launcher checks that each bench
+answers (`check.mjs`) and skips their minutes-long replay and idle checks; run
+`demo/hubris/build.sh` directly for those.
+
+A single demo's page is also at `/web/?demo=django` (or `jupyter`, `hubris`,
+`doom`). The application iframe is part of the debugger pane matrix there,
+sharing its live container with every inspection pane.
 Use pause/play to control guest execution; historical inspection does not rewind
 the iframe’s browser state. The custom module loader remains at `/web/`. To build its Django
 assets and serve them separately:

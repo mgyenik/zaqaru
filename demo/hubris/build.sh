@@ -132,9 +132,11 @@ rm -f "$work/bench.tar"
 # listing Hubris's tasks; that the board replays — a checkpoint restored
 # and run again finds the board the live run had, to the last byte of its
 # memory, which seeking and standing the board at an instant stand on; and
-# that a bench left alone keeps running.
+# that a bench left alone keeps running. QUICK_CHECK=1 stops after the
+# first, for the page's launcher: the other two take minutes.
 echo "build: checking the module"
 node "$here/check.mjs" "$out/hubris.wasm" >/dev/null
+[ "${QUICK_CHECK:-0}" = 1 ] && { echo "bench in $out/hubris.wasm (replay and idle checks skipped)"; exit 0; }
 node "$here/replay.mjs" "$out/hubris.wasm" >/dev/null 2>&1 || {
   echo "build: the board does not replay: node $here/replay.mjs $out/hubris.wasm" >&2
   exit 1

@@ -1,10 +1,16 @@
 // The application is a peer of the debugger's existing container, not a
 // second runtime. All HTTP and WebSocket bytes go to that worker's Edge.
+// The board demos have no application: their page opens on a terminal, a
+// session with the bench's front door on `terminal`, and boot in moments,
+// so they need no snapshot.
 export const demos={
  django:{name:'Django',module:'./demo/hello-django.wasm',snapshot:'./demo/hello-django.snapshot',port:80,stripPrefix:true,path:''},
  jupyter:{name:'Jupyter Notebook',module:'./demo/jupyter/jupyter.wasm',snapshot:'./demo/jupyter/jupyter.snapshot',port:8888,token:'zaqaru-demo',path:'notebooks/Welcome.ipynb'},
+ hubris:{name:'Hubris',module:'./demo/hubris/hubris.wasm',port:80,terminal:80},
+ doom:{name:'Doom',module:'./demo/doom/doom.wasm',port:80,terminal:80},
 };
-export async function mountApplication(worker,name){
+// `ready_` is called once the application has drawn what it is for.
+export async function mountApplication(worker,name,ready_=()=>{}){
  const demo=demos[name],session=crypto.randomUUID();
  const panel=document.createElement('section');
  panel.id='application';panel.className='panel application';
@@ -37,7 +43,7 @@ export async function mountApplication(worker,name){
   const doc=frame.contentDocument,body=doc?.body?.innerText??'';
   const cells=doc?.querySelectorAll('.jp-CodeCell .cm-content').length??0;
   const ready=name==='jupyter'?cells>=3&&body.includes('Python 3 (ipykernel)')&&!/No Kernel|Kernel (Initializing|Starting|Connecting)/.test(body):body.includes('Hello, world!');
-  if(ready){loading.remove();clearInterval(progress);return;}
+  if(ready){loading.remove();clearInterval(progress);ready_();return;}
   const phase=name==='jupyter'?(cells>=3?'Connecting the Python kernel':'Loading the notebook frontend'):'Waiting for the Django response';
   loading.textContent=`${phase}… ${Math.floor((performance.now()-started)/1000)} s elapsed. Initial startup can take several minutes with debugger recording enabled.`;
  },1000);

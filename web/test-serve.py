@@ -21,7 +21,7 @@ class LauncherTest(unittest.TestCase):
             web.mkdir()
             shutil.copyfile(pathlib.Path(__file__).with_name('serve.py'), web / 'serve.py')
             (web / 'demo.sh').write_text('#!/bin/sh\necho "Using cached validated demo"\n')
-            (web / 'index.html').write_text('<title>Fixture selector</title>')
+            (web / 'demos.html').write_text('<title>Fixture selector</title>')
             occupied.bind(('127.0.0.1', 0))
             occupied.listen()
             port = occupied.getsockname()[1]
@@ -47,7 +47,7 @@ class LauncherTest(unittest.TestCase):
                 self.assertTrue(ready, ''.join(lines))
                 self.assertIn(f'Port {port} is busy', ''.join(lines))
                 self.assertNotIn(f':{port}/', url)
-                self.assertTrue(url.endswith('/web/?demo=django'))
+                self.assertTrue(url.endswith('/web/demos.html?demo=django'))
                 with urllib.request.urlopen(url, timeout=5) as response:
                     self.assertEqual(response.read(), b'<title>Fixture selector</title>')
                 process.send_signal(signal.SIGINT)

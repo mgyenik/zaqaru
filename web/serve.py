@@ -88,7 +88,7 @@ def main():
             ("127.0.0.1", 0), functools.partial(Handler, directory=str(repo))
         )
     port = server.server_address[1]
-    url = f"http://127.0.0.1:{port}/web/?demo=django"
+    url = f"http://127.0.0.1:{port}/web/demos.html?demo=django"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"\nServing on port {port}\nOpen {url}", flush=True)
     print("Preparing demo assets; the page will reload when ready. Ctrl-C stops the server.\n", flush=True)
@@ -114,7 +114,7 @@ def main():
             print(f"Demo build failed (exit {status}); stopping server.", file=sys.stderr)
             return 1
         ready.set()
-        print(f"\nDemos ready: {url}\nChoose Django or Jupyter Notebook in the page.", flush=True)
+        print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris and Doom with the page's demo picker.", flush=True)
         threading.Event().wait()
     except KeyboardInterrupt:
         return 0

@@ -43,7 +43,7 @@ echo decoder > "$repo/web/brotli.wasm"
         # A cache hit must not invoke even a builder configured to fail.
         result = self.run_build(fail=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Using cached validated demo", result.stdout)
+        self.assertIn("Using cached validated django demo", result.stdout)
         self.assertEqual(self.count(), 1)
         self.assertEqual(self.run_build("--rebuild").returncode, 0)
         self.assertEqual(self.count(), 2)

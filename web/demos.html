@@ -1,3 +1,105 @@
-<!doctype html><meta charset="utf-8"><title>Zaqaru demos</title>
-<script>location.replace('./?demo='+(new URLSearchParams(location.search).get('demo')==='jupyter'?'jupyter':'django'));</script>
-<a href="./?demo=django">Open the Zaqaru debugger demos</a>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zaqaru demos</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; height: 100%; background: Canvas; overflow: hidden; }
+  /* Every demo's page fills the window; the one shown is on top. The rest
+     stay rendered beneath it, not hidden, so a frame's own frames (the
+     notebook's) go on drawing while they warm. */
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: Canvas; z-index: 0; }
+  iframe.shown { z-index: 1; }
+</style>
+</head>
+<body>
+<script type="module">
+// The demos, each in a debugger page of its own (index.html?demo=…), kept
+// alive side by side so that switching is showing another one: the page
+// left is told it is hidden, and pauses its guest; the page shown is told,
+// and runs its guest again if it was running.
+//
+// The demo asked for is loaded first. Once it is ready — its application
+// drawn, or its terminal's first prompt — the others are started one at a
+// time behind it, each run until it is ready and then paused, so that the
+// first switch to any of them is as quick as the rest. A page asks for a
+// switch (its demo picker) and says it is ready with a message.
+import { demos } from "./demos.mjs";
+
+const WARM_ORDER = ["hubris", "doom", "django", "jupyter"]; // quickest first
+const frames = new Map(); // demo ("" for Custom) → { frame, ready }
+let shown = null;
+
+const built = Object.fromEntries(
+  await Promise.all(Object.entries(demos).map(([name, { module }]) =>
+    fetch(module, { method: "HEAD" }).then((r) => [name, r.ok], () => [name, false]))),
+);
+
+function tell(entry, visible) {
+  entry.frame.contentWindow?.postMessage({ type: "zaqaru-visible", visible }, location.origin);
+}
+
+function open(name) {
+  const frame = document.createElement("iframe");
+  frame.title = name ? demos[name].name : "Custom";
+  frame.inert = true;
+  frame.src = `./?${name ? `demo=${name}&` : ""}embedded`;
+  const entry = { frame, ready: !name };
+  frames.set(name, entry);
+  document.body.append(frame);
+  return entry;
+}
+
+function show(name) {
+  if (name !== "" && !built[name]) name = Object.keys(demos).find((n) => built[n]) ?? "";
+  const entry = frames.get(name) ?? open(name);
+  for (const [other, hidden] of frames) {
+    if (other === name) continue;
+    hidden.frame.classList.remove("shown");
+    hidden.frame.inert = true;
+    // One still starting runs on until it is ready (see the message handler).
+    if (hidden.ready) tell(hidden, false);
+  }
+  entry.frame.classList.add("shown");
+  entry.frame.inert = false;
+  tell(entry, true);
+  entry.frame.focus();
+  shown = name;
+  document.title = `${name ? demos[name].name : "Custom"} — Zaqaru demos`;
+  history.replaceState(null, "", `?demo=${name}`);
+  if (entry.ready) warmNext();
+}
+
+/// The next demo not yet started, started hidden — once none is starting.
+function warmNext() {
+  if ([...frames.values()].some((entry) => !entry.ready)) return;
+  const next = WARM_ORDER.find((name) => built[name] && !frames.has(name));
+  if (next !== undefined) open(next);
+}
+
+window.addEventListener("message", (event) => {
+  if (event.origin !== location.origin) return;
+  const name = event.data?.demo;
+  const entry = frames.get(name);
+  if (!entry || event.source !== entry.frame.contentWindow) return;
+  if (event.data.type === "zaqaru-switch") show(event.data.to);
+  if (event.data.type === "zaqaru-ready" && !entry.ready) {
+    entry.ready = true;
+    if (name !== shown) tell(entry, false);
+    warmNext();
+  }
+});
+
+// For tests: the demo shown, and whether each one started is ready.
+window.zaqaruDemos = {
+  get shown() { return shown; },
+  get ready() { return Object.fromEntries([...frames].map(([name, entry]) => [name, entry.ready])); },
+  built,
+};
+
+show(new URLSearchParams(location.search).get("demo") ?? "django");
+</script>
+</body>
+</html>
