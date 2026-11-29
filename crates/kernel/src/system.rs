@@ -462,7 +462,14 @@ impl<'a, S: Store + Clone> System<'a, S> {
         let mut slot = shared.borrow_mut();
         let crate::board::Slot::Present(board) = &mut *slot else { return None };
         board.machine.horizon = armv6m::Horizon { instructions, time };
-        Some(BoardHold { there: board.machine.at_horizon(), instructions: board.machine.retired, time: board.machine.time })
+        let there = board.machine.at_horizon();
+        if there {
+            // What the machine recorded up to here is the board's, as at the
+            // end of any run: a board stood at time 0 has not run, but its
+            // setup recorded something.
+            board.collect();
+        }
+        Some(BoardHold { there, instructions: board.machine.retired, time: board.machine.time })
     }
 
     /// A turn that stops on an instruction. With `stop_at` set, the running

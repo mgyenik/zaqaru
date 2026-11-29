@@ -91,4 +91,5 @@ rm -f "$work/bench.tar"
 echo "build: checking the module"
 node "$here/check.mjs" "$out/doom.wasm" 30 >/dev/null
 echo "bench in $out/doom.wasm"
-echo "serve the repository and open web/?module=$(basename "$out")/doom.wasm&live=80&terminal=80"
+# The page takes the module's path from web/.
+echo "serve the repository and open web/?module=${out#"$repo/web/"}/doom.wasm&live=80&terminal=80"

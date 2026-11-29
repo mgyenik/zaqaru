@@ -943,7 +943,7 @@ impl Board {
     }
 
     /// Turns the machine's events into console lines and board state.
-    fn collect(&mut self) {
+    pub(crate) fn collect(&mut self) {
         let records: Vec<armv6m::trace::Record> = self.machine.trace().records.drain(..).collect();
         for record in records {
             self.trace.push_back((self.trace_next, record, self.stamp));

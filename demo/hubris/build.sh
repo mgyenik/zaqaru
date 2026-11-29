@@ -146,4 +146,5 @@ node "$here/idle.mjs" "$out/hubris.wasm" 300000 >/dev/null 2>&1 || {
   exit 1
 }
 echo "bench in $out/hubris.wasm"
-echo "serve the repository and open web/?module=$(basename "$out")/hubris.wasm&live=80&terminal=80"
+# The page takes the module's path from web/.
+echo "serve the repository and open web/?module=${out#"$repo/web/"}/hubris.wasm&live=80&terminal=80"

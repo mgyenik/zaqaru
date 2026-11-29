@@ -37,6 +37,8 @@ jobs:
       - run: web/demo.sh "$PWD/_site/web/demo"
       - run: |
           cp web/index.html web/*.js web/brotli.wasm _site/web/
+          # The page's modules that are .mjs (shared with Node's tools).
+          cp web/demos.mjs web/virtual-runtime.mjs web/virtual-ports.mjs web/virtual-network.mjs _site/web/
           cp web/pages/index.html _site/index.html
           touch _site/.nojekyll
           du -sh _site/web/demo/*
