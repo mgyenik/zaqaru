@@ -278,6 +278,23 @@ pub struct Socket {
 pub struct Sockets {
     entries: Vec<Option<Socket>>,
     next_ephemeral: u16,
+    /// Edge connections the host opened to a port with no listener on it
+    /// when they arrived, held until one listens. A server that binds a
+    /// port, closes it and binds it again — Jupyter does — has told the
+    /// host the port is listening, and the host has no way to hear it went
+    /// away; dropping a connection that lands in the gap leaves the host
+    /// waiting on it for ever.
+    held_edges: Vec<HeldEdge>,
+}
+
+/// An edge connection waiting for a listener: see [`Sockets::held_edges`].
+#[derive(Clone, Debug)]
+struct HeldEdge {
+    conn: u32,
+    port: u16,
+    peer: Address,
+    /// The host has already said it will send nothing more.
+    ended: bool,
 }
 
 impl Sockets {
@@ -1085,6 +1102,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         // `AF_UNIX` listener has no port and never crosses.
         if let Some(port) = port {
             self.register_listener(port);
+            self.admit_held_edges(port);
         }
         Outcome::Done(0)
     }
@@ -1936,36 +1954,79 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
                 // container whose log says `unix:` for every request is one
                 // that dropped this on the floor.
                 let peer = words.next().and_then(peer_address).unwrap_or_default();
-                self.accept_edge(conn, port as u16, peer)
+                if self.accept_edge(conn, port as u16, peer.clone()) {
+                    return true;
+                }
+                self.sockets.borrow_mut().held_edges.push(HeldEdge {
+                    conn,
+                    port: port as u16,
+                    peer,
+                    ended: false,
+                });
+                false
             }
             b"data" => {
                 let Some(conn) = number(words.next()) else {
                     return false;
                 };
+                // A held connection's bytes stay with the host, which keeps
+                // them until they are asked for.
                 self.drain_edge(conn)
             }
             b"eof" => {
                 let Some(conn) = number(words.next()) else {
                     return false;
                 };
-                // Take what is left, then let go of the writing end — which
-                // makes the guest's next read drain and then return zero,
-                // exactly as a pipe whose last writer closed does.
-                self.drain_edge(conn);
-                let Some(id) = self.socket_for_edge(conn) else {
+                if let Some(held) = self.sockets.borrow_mut().held_edges.iter_mut().find(|held| held.conn == conn) {
+                    held.ended = true;
                     return false;
-                };
-                let receive = self
-                    .sockets
-                    .borrow()
-                    .endpoint(id)
-                    .map(|endpoint| endpoint.receive);
-                if let Some(receive) = receive {
-                    self.rings.borrow_mut().release(receive, End::Write);
                 }
-                true
+                self.end_edge_input(conn)
             }
             _ => false,
+        }
+    }
+
+    /// Takes what is left of an edge connection's input, then lets go of
+    /// the writing end — which makes the guest's next read drain and then
+    /// return zero, exactly as a pipe whose last writer closed does.
+    fn end_edge_input(&mut self, conn: u32) -> bool {
+        self.drain_edge(conn);
+        let Some(id) = self.socket_for_edge(conn) else {
+            return false;
+        };
+        let receive = self
+            .sockets
+            .borrow()
+            .endpoint(id)
+            .map(|endpoint| endpoint.receive);
+        if let Some(receive) = receive {
+            self.rings.borrow_mut().release(receive, End::Write);
+        }
+        true
+    }
+
+    /// Accepts the held edge connections to `port`, now that something
+    /// listens on it: each queued on the listener as if it had just
+    /// arrived, with whatever the host has for it taken in.
+    fn admit_held_edges(&mut self, port: u16) {
+        let held: Vec<HeldEdge> = {
+            let mut sockets = self.sockets.borrow_mut();
+            let (admitted, kept) = std::mem::take(&mut sockets.held_edges)
+                .into_iter()
+                .partition(|held| held.port == port);
+            sockets.held_edges = kept;
+            admitted
+        };
+        for edge in held {
+            if !self.accept_edge(edge.conn, edge.port, edge.peer.clone()) {
+                self.sockets.borrow_mut().held_edges.push(edge);
+                continue;
+            }
+            match edge.ended {
+                true => self.end_edge_input(edge.conn),
+                false => self.drain_edge(edge.conn),
+            };
         }
     }
 
