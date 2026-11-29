@@ -24,7 +24,7 @@ docker save "$image:latest" -o "$out/image.tar"
 echo 'demo-progress: Building and baking Zaqaru in amd64 Linux'
 docker build --platform linux/amd64 -t zaqaru-bench \
     -f "$repo/tools/microbench/Dockerfile" "$repo/tools/microbench"
-docker run --rm --platform linux/amd64 \
+docker run --rm --init --platform linux/amd64 \
     -v "$repo:/work" -v zaqaru-bench-target:/work/target \
     -v zaqaru-bench-cargo:/usr/local/cargo/registry -v "$out:/demo" \
     --entrypoint sh zaqaru-bench -eu -c '

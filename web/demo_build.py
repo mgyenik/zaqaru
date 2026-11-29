@@ -16,6 +16,15 @@ DEMOS = ("django", "jupyter", "hubris", "doom")
 HUBRIS_REMOTE = os.environ.get("ZAQARU_HUBRIS_REMOTE", "https://github.com/akesling/hubris.git")
 HUBRIS_COMMIT = "948b315b374466758e20fa304d994b9788c2ba84"
 
+# What making and checking a snapshot runs: preboot.mjs and the checks, and
+# the modules they import. The rest of web/ is the page, which can change
+# without the artifacts going stale.
+SNAPSHOT_SCRIPTS = (
+    "web/preboot.mjs", "web/check-demo.mjs", "web/check-jupyter.mjs",
+    "web/brotli.js", "web/checkpoints.js", "web/snapshot.js", "web/zaqaru.js",
+    "web/virtual-runtime.mjs", "web/virtual-network.mjs",
+)
+
 
 def digest(path):
     value = hashlib.sha256()
@@ -43,20 +52,16 @@ def inputs(repo, demo="django"):
     directories = ["crates"]
     if demo in ("django", "jupyter"):
         paths.update(repo / name for name in (
-            "tools/microbench/Dockerfile", "web/demo-build.sh", "web/preboot.mjs", "web/check-demo.mjs"))
+            "tools/microbench/Dockerfile", "web/demo-build.sh", *SNAPSHOT_SCRIPTS))
         directories.append("demo/hello-django" if demo == "django" else "demo/jupyter")
     else:
         directories.append("demo/hubris")
         if demo == "doom":
             directories.append("demo/doom")
-    if demo == "jupyter":
-        paths.update(repo / name for name in ("web/check-jupyter.mjs", "web/virtual-runtime.mjs", "web/virtual-network.mjs"))
     for directory in directories:
         paths.update(path for path in (repo / directory).rglob("*")
                      if path.is_file() and "target" not in path.parts and path.suffix != ".wad")
-    if demo in ("django", "jupyter"):
-        paths.update((repo / "web").glob("*.js"))
-    else:
+    if demo in ("hubris", "doom"):
         # The host the bench's check runs under; the page has no part in it.
         paths.add(repo / "web/zaqaru.js")
     record = {str(path.relative_to(repo)): digest(path) for path in sorted(paths)}

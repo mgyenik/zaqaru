@@ -1,0 +1,34 @@
+# Keep command implementations in scripts/; pass arguments without shell interpolation.
+set positional-arguments
+
+# List available commands.
+default:
+    @just --list
+
+# Serve every demo; on a change, rebuild what it affects and reload the page.
+dev *args:
+    sh scripts/dev.sh watch "$@"
+
+# Serve every demo once, without watching for changes.
+serve *args:
+    sh scripts/dev.sh serve "$@"
+
+# Build and validate the demos: all (default), django, jupyter, hubris or doom.
+demos *args:
+    sh scripts/dev.sh demos "$@"
+
+# Build the zaqaru tool (for example: just build --release).
+build *args:
+    sh scripts/dev.sh build "$@"
+
+# Format the Rust workspace.
+fmt:
+    sh scripts/dev.sh fmt
+
+# Run the page's unit tests and the launcher's tests.
+test:
+    sh scripts/test.sh unit
+
+# Switch between every built demo in headless Chrome, timing each switch.
+test-browser *args:
+    sh scripts/test.sh browser "$@"

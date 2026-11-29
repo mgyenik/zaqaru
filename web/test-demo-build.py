@@ -17,9 +17,10 @@ class DemoCache(unittest.TestCase):
         for name in ("web", "crates/cpu/src", "demo/hello-django", "tools/microbench"):
             (self.repo / name).mkdir(parents=True)
         shutil.copy(Path(__file__).with_name("demo_build.py"), self.repo / "web/demo_build.py")
+        sys.path.insert(0, str(Path(__file__).parent))
+        from demo_build import SNAPSHOT_SCRIPTS
         for name in ("Cargo.toml", "Cargo.lock", "tools/microbench/Dockerfile",
-                     "web/preboot.mjs", "web/check-demo.mjs", "web/snapshot.js",
-                     "crates/cpu/src/lib.rs", "demo/hello-django/Dockerfile"):
+                     "crates/cpu/src/lib.rs", "demo/hello-django/Dockerfile", *SNAPSHOT_SCRIPTS):
             (self.repo / name).write_text("fixture")
         (self.repo / "web/demo-build.sh").write_text('''set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -62,6 +63,15 @@ echo decoder > "$repo/web/brotli.wasm"
         (self.repo / "web/brotli.wasm").unlink()
         self.assertEqual(self.run_build().returncode, 0)
         self.assertEqual(self.count(), 4)
+
+    def test_page_changes_keep_the_cache(self):
+        self.assertEqual(self.run_build().returncode, 0)
+        (self.repo / "web/app.js").write_text("changed")
+        self.assertEqual(self.run_build().returncode, 0)
+        self.assertEqual(self.count(), 1)
+        (self.repo / "web/snapshot.js").write_text("changed")
+        self.assertEqual(self.run_build().returncode, 0)
+        self.assertEqual(self.count(), 2)
 
     def test_failed_rebuild_cannot_be_reused(self):
         self.assertEqual(self.run_build().returncode, 0)
