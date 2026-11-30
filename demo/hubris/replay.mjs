@@ -59,7 +59,7 @@ const checkpoint = (at) => {
 checkpoint(0);
 let retired = 0;
 let screen = "";
-const session = edge.open(80, { received: (data) => (screen += text(data)), ended: () => {} });
+const session = edge.open(80, { onData: (data) => (screen += text(data)), onClose: () => {} });
 
 // The board as read after each slice, by the count of its instructions.
 const seen = new Map();

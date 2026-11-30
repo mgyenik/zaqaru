@@ -26,7 +26,7 @@ const container = await Container.instantiate(module, standardMounts({ seed: nul
 container.step(0);
 let retired = 0;
 let screen = "";
-edge.open(80, { received: (data) => (screen += text(data)), ended: () => {} });
+edge.open(80, { onData: (data) => (screen += text(data)), onClose: () => {} });
 while (!screen.endsWith("$ ")) {
   container.step(retired + 4000000);
   retired = container.value("statistics").retired;

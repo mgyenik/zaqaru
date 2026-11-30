@@ -40,8 +40,8 @@ container.step(0);
 let screen = "";
 let ended = false;
 const session = edge.open(PORT, {
-  received: (data) => (screen += text(data)),
-  ended: () => (ended = true),
+  onData: (data) => (screen += text(data)),
+  onClose: () => (ended = true),
 });
 
 // The board's GDB server, opened at the first `gdb:` line.
@@ -95,7 +95,7 @@ for (const line of lines) {
   }
   const monitor = /^gdb:(.+)$/.exec(line);
   if (monitor) {
-    gdb ??= edge.open(GDB, { received: (data) => (gdbScreen += text(data)), ended: () => {} });
+    gdb ??= edge.open(GDB, { onData: (data) => (gdbScreen += text(data)), onClose: () => {} });
     const from = gdbScreen.length;
     gdb.send(new TextEncoder().encode(packet(`qRcmd,${hex(monitor[1])}`)));
     // Console output comes as `O` packets, then `OK` ends the command; an
