@@ -1,0 +1,14 @@
+# The board on this container's bench, which zaqaru's kernel runs: a Pebble
+# Round 2 itself — a SiFli SF32LB52J with the watch's display, touch
+# controller, buttons, sensors, motor and power management on its pins and
+# buses — running the Pebble OS built for it. `probe` is where a GDB server
+# listens.
+chip     sf32lb52j
+name     pebble-round-2
+# The watch's 32 MiB flash, zipped: the flash table its boot ROM reads,
+# the bootloader, the firmware, its resources and its file system.
+image    /pebble/flash.zip
+# The firmware's ELF, for which function or static an address is in, and
+# the source line it came from.
+archive  /pebble/pebbleos.elf
+probe    127.0.0.1:3333

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import urllib.request
 
-DEMOS = ("django", "jupyter", "hubris", "doom", "pebble")
+DEMOS = ("django", "jupyter", "hubris", "doom", "pebble", "round2")
 
 # The Hubris the board demos are built from: the `doom` branch of the fork,
 # which is Hubris's master and the Doom app on it.
@@ -24,7 +24,8 @@ HUBRIS_COMMIT = "948b315b374466758e20fa304d994b9788c2ba84"
 WAD_URL = os.environ.get("ZAQARU_DOOM_WAD_URL", "https://github.com/akesling/zaqaru/releases/download/doom1-wad-1.9/doom1.wad")
 WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
 
-# The Pebble OS the watch demo is built from, for its own emulator board.
+# The Pebble OS the watch demos are built from: for its own emulator board,
+# and for the Round 2 itself.
 PEBBLEOS_REMOTE = os.environ.get("ZAQARU_PEBBLEOS_REMOTE", "https://github.com/coredevices/PebbleOS.git")
 PEBBLEOS_COMMIT = "3f314b77edf02cae0e137239755768fbc44ad6f1"
 
@@ -91,10 +92,12 @@ def inputs(repo, demo="django"):
         paths.update(repo / name for name in (
             "tools/microbench/Dockerfile", "web/demo-build.sh", *SNAPSHOT_SCRIPTS))
         directories.append("demo/hello-django" if demo == "django" else "demo/jupyter")
-    elif demo == "pebble":
+    elif demo in ("pebble", "round2"):
         # The container zaqaru itself is built in is the Hubris bench's.
         paths.add(repo / "demo/hubris/builder.Dockerfile")
         directories.append("demo/pebble")
+        if demo == "round2":
+            directories.append("demo/round2")
     else:
         directories.append("demo/hubris")
         if demo == "doom":
@@ -102,7 +105,7 @@ def inputs(repo, demo="django"):
     for directory in directories:
         paths.update(path for path in (repo / directory).rglob("*")
                      if path.is_file() and "target" not in path.parts and path.suffix != ".wad")
-    if demo in ("hubris", "doom", "pebble"):
+    if demo in ("hubris", "doom", "pebble", "round2"):
         # The host the bench's check runs under; the page has no part in it.
         paths.add(repo / "web/zaqaru.js")
     record = {str(path.relative_to(repo)): digest(path) for path in sorted(paths)}
@@ -110,13 +113,13 @@ def inputs(repo, demo="django"):
         record["hubris"] = HUBRIS_COMMIT
     if demo == "doom":
         record["doom1.wad"] = digest(wad(repo))
-    if demo == "pebble":
+    if demo in ("pebble", "round2"):
         record["pebbleos"] = PEBBLEOS_COMMIT
     return record
 
 
 def artifacts(repo, out, demo="django"):
-    if demo in ("hubris", "doom", "pebble"):
+    if demo in ("hubris", "doom", "pebble", "round2"):
         return {"module": out / f"{demo}.wasm"}
     name = "hello-django" if demo == "django" else "jupyter"
     return {"module": out / f"{name}.wasm",
@@ -176,8 +179,8 @@ def pebbleos_checkout(repo):
 def build_command(repo, out, demo):
     if demo in ("django", "jupyter"):
         return ["sh", str(repo / "web/demo-build.sh"), str(out), demo], {}
-    if demo == "pebble":
-        return ["sh", str(repo / "demo/pebble/build.sh"), str(pebbleos_checkout(repo)), str(out)], {}
+    if demo in ("pebble", "round2"):
+        return ["sh", str(repo / f"demo/{demo}/build.sh"), str(pebbleos_checkout(repo)), str(out)], {}
     hubris = str(hubris_checkout(repo))
     # The bench's replay and idle checks take minutes each; the launcher
     # checks that the bench answers.
@@ -218,7 +221,7 @@ def main():
             # The board demos need Hubris's toolchain as well, or Pebble
             # OS's build container: without it, the others are still
             # served, and the page leaves them out.
-            if status and demo in ("hubris", "doom", "pebble"):
+            if status and demo in ("hubris", "doom", "pebble", "round2"):
                 print(f"The {demo} demo did not build; serving the others without it.", flush=True)
             elif status:
                 return status

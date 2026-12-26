@@ -7,7 +7,7 @@ Pebble's 64 colours, four buttons, and a touchscreen.
 
 ```sh
 just demos pebble        # or: python3 web/demo_build.py --demo pebble
-just serve               # then pick "Pebble Round 2"
+just serve               # then pick "Pebble (emulator board)"
 ```
 
 Click the watch and use the arrow keys — left is back, right is select —
@@ -68,7 +68,7 @@ radio, no accelerometer. What a watch senses, this firmware is *told*, in
 frames on one of its UARTs — the battery, a tap, whether a phone is
 connected — which is what the door's `battery`, `shake` and `phone` send
 (see `armv6m::pebble::protocol`). The real board, with its SiFli chip, is
-a different machine and a much larger one.
+[`demo/round2`](../round2/README.md).
 
 What this firmware cannot be told, the door has no command for. A Round 2
 has no heart rate monitor, and its firmware says so if sent a heart rate.

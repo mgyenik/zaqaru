@@ -37,9 +37,14 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let mut humility = "humility".to_string();
     let mut archive = None;
     let mut watch = false;
+    let mut round_2 = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
+            "--round-2" => {
+                (watch, round_2) = (true, true);
+                continue;
+            }
             "--watch" => {
                 watch = true;
                 continue;
@@ -65,6 +70,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let status = || std::fs::read_to_string("/proc/board").ok();
     let mut door = FrontDoor::new(humility, archive, probe.clone(), Box::new(status));
     door.watch = watch;
+    door.round_2 = round_2;
     if watch {
         println!("zaqaru-m0: a session with the watch on {listen}");
     } else {
@@ -88,6 +94,8 @@ pub(crate) struct FrontDoor {
     status: Box<dyn Fn() -> Option<String> + Send + Sync>,
     /// Whether the board is a watch, and the session with it.
     pub(crate) watch: bool,
+    /// Whether it is the Round 2 itself, and not the emulator's board.
+    pub(crate) round_2: bool,
 }
 
 impl FrontDoor {
@@ -97,7 +105,7 @@ impl FrontDoor {
         probe: String,
         status: Box<dyn Fn() -> Option<String> + Send + Sync>,
     ) -> FrontDoor {
-        FrontDoor { humility, archive: Mutex::new(archive), probe, one_at_a_time: Mutex::new(()), status, watch: false }
+        FrontDoor { humility, archive: Mutex::new(archive), probe, one_at_a_time: Mutex::new(()), status, watch: false, round_2: false }
     }
 }
 
@@ -167,6 +175,16 @@ select`, `notify`, or `pbl help` for its firmware's own console; `help`
 for more.
 ";
 
+const ROUND_2_TITLE: &[u8] = b"\x1b]0;Pebble Round 2 \xe2\x80\x94 Pebble OS on the watch's own chip\x07";
+
+const ROUND_2_BANNER: &str = "\
+A Pebble Round 2: its SF32LB52J, its sensors and its power chip, running
+the watch's own firmware, emulated in zaqaru's kernel.
+Click its screen and use the arrow keys, or touch it; here, try `press
+select`, `notify`, `battery 20 charging`, or `pbl help` for its firmware's
+own console; `help` for more.
+";
+
 const WATCH_HELP: &str = "\
     press NAME [MS]         press a button — back, up, select or down — and
                             let it go after MS milliseconds (100 if not
@@ -188,8 +206,9 @@ const WATCH_HELP: &str = "\
     motion X Y Z            which way up a Round 2 is held, in thousandths
                             of g: `0 0 1000` lies on a table
     phone on|off            whether a phone is connected: the launcher's
-                            Settings row shows it
-    hours 12|24             the clock's style, where the time is written
+                            Settings row shows it. (Emulator board only)
+    hours 12|24             the clock's style, where the time is written.
+                            (Emulator board only: a Round 2 has Settings)
     notify                  a notification, as a phone sends one
     alarm                   an alarm, ringing
     zone MINUTES [NAME]     have the watch's phone set its clock and its
@@ -242,8 +261,8 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
     // session nobody types into costs one parked thread.
     let mut lines = BufReader::new(stream.try_clone()?);
     let mut out = stream;
-    out.write_all(if door.watch { WATCH_TITLE } else { TITLE })?;
-    out.write_all(if door.watch { WATCH_BANNER } else { BANNER }.as_bytes())?;
+    out.write_all(if door.round_2 { ROUND_2_TITLE } else if door.watch { WATCH_TITLE } else { TITLE })?;
+    out.write_all(if door.round_2 { ROUND_2_BANNER } else if door.watch { WATCH_BANNER } else { BANNER }.as_bytes())?;
     out.write_all(PROMPT)?;
     let mut line = String::new();
     loop {

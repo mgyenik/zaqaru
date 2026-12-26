@@ -34,7 +34,7 @@ RELOAD_SCRIPT = b"""if (window === window.top) {
 RELOAD_TAG = b'<script src="/__dev/reload.js"></script>'
 
 
-DEMO_NAMES = ("all", "django", "jupyter", "hubris", "doom", "pebble")
+DEMO_NAMES = ("all", "django", "jupyter", "hubris", "doom", "pebble", "round2")
 
 
 def main():
@@ -221,7 +221,7 @@ def main():
             return 1
         ready.set()
         if args.demo == "all":
-            print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom and the Pebble Round 2 with the page's demo picker.", flush=True)
+            print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom, the Pebble emulator board and the Pebble Round 2 with the page's demo picker.", flush=True)
         else:
             print(f"\nThe {args.demo} demo is ready: {url}\nThe other demos are served as they were last built.", flush=True)
         threading.Event().wait()

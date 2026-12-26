@@ -3,7 +3,7 @@
 // its buttons pressed and its battery put on the charger by lines typed
 // at the door, and its screen read after each.
 //
-//   node demo/pebble/check.mjs <pebble.wasm> [screens-prefix]
+//   node demo/pebble/check.mjs <pebble.wasm | round2.wasm> [screens-prefix]
 //
 // Exits 0 if the watch came up without a fault, drew its round screen,
 // drew something else for each thing done to it, lit its backlight when
@@ -73,10 +73,16 @@ const failures = [];
 const fail = (why) => failures.push(why);
 
 await until("the door's prompt", () => terminal.endsWith("$ "));
+// The watch itself, not the emulator's board: its phone is not told of, and
+// its clock's style is its own to set.
+const real = board().chip === "sf32lb52j";
 // As fast as the host can go: Pebble OS takes four seconds of its own time
 // to come up, most of it its file system's first look at its flash.
-await after("speed max", 0);
-await until("the launcher", () => /Starting Launcher/.test(board().serial));
+// The Round 2 has done that already, and once up is asleep so much that at
+// full speed its hours would go by: it is left at a watch's pace, and is
+// up when it lights its screen.
+await after(real ? "speed 1" : "speed max", 0);
+await until("the launcher", () => /Starting Launcher/.test(board().serial) && (!real || board().watch.light > 0));
 // And then as a watch is worn: a press is held for a tenth of a second
 // of the container's time, which at any other speed is not one of the
 // watch's.
@@ -92,8 +98,10 @@ await after("swipe 30 130 200 130", 1500);
 const swipedBack = screen("launcher-by-swipe");
 // What the world tells it: that a phone is there, which the launcher's
 // Settings row shows.
-await after("phone on", 1000);
-screen("launcher-with-a-phone");
+if (!real) {
+  await after("phone on", 1000);
+  screen("launcher-with-a-phone");
+}
 await after("press back", 1500);
 screen("watchface");
 // Its backlight, lit by the press, goes out, and a flick of the wrist
@@ -107,8 +115,10 @@ const buzzesBeforeNotification = board().watch.buzzes;
 await after("notify", 2000);
 screen("notification");
 const buzzesAfterNotification = board().watch.buzzes;
-await after("hours 24", 1000);
-screen("notification-24h");
+if (!real) {
+  await after("hours 24", 1000);
+  screen("notification-24h");
+}
 await after("press back", 1500);
 screen("watchface-again");
 await after("alarm", 2000);

@@ -13,7 +13,7 @@ dev *args:
 serve *args:
     sh scripts/dev.sh serve "$@"
 
-# Build and validate the demos: all (default), django, jupyter, hubris, doom or pebble.
+# Build and validate the demos: all (default), django, jupyter, hubris, doom, pebble or round2.
 demos *args:
     sh scripts/dev.sh demos "$@"
 
