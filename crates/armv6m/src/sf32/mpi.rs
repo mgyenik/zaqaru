@@ -253,6 +253,11 @@ impl Mpi {
         word
     }
 
+    /// Whether a command given waits for its data.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
     pub fn write(&mut self, offset: u32, value: u32, size: u32, now: u64, flash: &mut [u8]) {
         match offset {
             0x04 => {

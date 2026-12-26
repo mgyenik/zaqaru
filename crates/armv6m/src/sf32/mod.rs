@@ -720,6 +720,8 @@ pub struct Sf32 {
     tsen: Option<u64>,
     /// MAILBOX2's pending doorbells, and whether someone holds its mutex.
     bells: u32,
+    /// The last store changed nothing that is timed, or asks for DMA.
+    quiet: bool,
     mutex: bool,
     /// PMUC's wake causes, which outlive a reset.
     pub wake_cause: u32,
@@ -770,6 +772,7 @@ impl Default for Sf32 {
             pdm: None,
             tsen: None,
             bells: 0,
+            quiet: false,
             mutex: false,
             wake_cause: WSR_PIN0,
             wants_reset: false,
@@ -1297,7 +1300,16 @@ impl Sf32 {
                 let n = unit as usize - Unit::I2c1 as usize;
                 self.i2c[n].write(offset, value, now);
             }
-            Unit::Mpi1 | Unit::Mpi2 => self.mpi[unit as usize - Unit::Mpi1 as usize].write(offset, value, size, now, flash),
+            Unit::Mpi1 | Unit::Mpi2 => {
+                let mpi = &mut self.mpi[unit as usize - Unit::Mpi1 as usize];
+                // A word for a command not yet given only waits: a page of
+                // them is most of what programming the flash is.
+                self.quiet = offset == 0x04 && !mpi.waiting();
+                mpi.write(offset, value, size, now, flash);
+                if self.quiet {
+                    return Some(());
+                }
+            }
             Unit::Lptim1 => self.lptim[0].write(offset, value, now),
             Unit::Lptim2 => self.lptim[1].write(offset, value, now),
             Unit::Crypto => self.crypto.write(offset, value),
@@ -1781,6 +1793,9 @@ impl Sf32 {
     /// Everything that masters the bus, as far as it can go: called after
     /// any store to a peripheral, and when time has brought something in.
     pub fn run_dma(&mut self, mem: &mut DmaPort, now: u64) {
+        if std::mem::take(&mut self.quiet) {
+            return;
+        }
         let mut moved = false;
         for (request, bytes) in std::mem::take(&mut self.given) {
             self.dmac[0].give(request, &bytes, mem);
@@ -1913,5 +1928,57 @@ mod tests {
         };
         assert_eq!(!sum(u32::MAX, 3 << 1 | 1 << 5 | 1 << 7, false), 0x68C4_F033);
         assert_eq!(sum(u32::MAX, 3 << 1, true), 0x50B6_63C0);
+    }
+
+    /// A watch whose bootloader is `code`, run for `ms` of its time.
+    fn watch(code: &[u16], ms: u64) -> crate::Machine {
+        let mut flash = vec![0xFF; 0x1_0000];
+        for word in [0x2000_4000u32, 0x1201_0009] {
+            flash.extend(word.to_le_bytes());
+        }
+        flash.extend(code.iter().flat_map(|half| half.to_le_bytes()));
+        let mut machine = crate::Machine::new(crate::part::SF32LB52J, &flash).unwrap();
+        machine.run_until(ms * 1_000_000_000, u64::MAX);
+        machine
+    }
+
+    #[test]
+    fn the_rom_boots_what_the_flash_table_names() {
+        let mut flash = vec![0xFF; 0x4_0000];
+        flash[..4].copy_from_slice(&0x5345_4346u32.to_le_bytes());
+        let entry = 4 + 3 * 16;
+        flash[entry..entry + 16].copy_from_slice(&[0x1203_0000u32, 0x1000, 0x1203_0000, 0].map(u32::to_le_bytes).concat());
+        assert_eq!(boot(&flash), 0x1203_0000);
+        assert_eq!(boot(&[]), 0x1201_0000, "with no table, where the bootloader is always put");
+    }
+
+    /// Software starts the cycle counter for itself, with no debugger there.
+    #[test]
+    fn a_program_counts_its_own_cycles() {
+        // r0 = DEMCR, r1 = TRCENA; r2 = DWT, r3 = CYCCNTENA; then b .
+        let code = [
+            0xF64E, 0x50FC, 0xF2CE, 0x0000, 0xF04F, 0x7180, 0x6001, 0xF241, 0x0200, 0xF2CE, 0x0200, 0x2301, 0x6013, 0xBF00, 0xBF00, 0x6854, 0xE7FE,
+        ];
+        let machine = watch(&code, 1);
+        assert!((2..200).contains(&machine.cpu.r[4]), "{}", machine.cpu.r[4]);
+    }
+
+    /// TT, on SRAM with the MPU off: nobody's region, readable, writable,
+    /// Secure's.
+    #[test]
+    fn tt_says_what_an_address_is() {
+        // mov.w r1, #0x20000000; tt r0, r1; b .
+        let machine = watch(&[0xF04F, 0x5100, 0xE841, 0xF000, 0xE7FE], 1);
+        assert_eq!(machine.cpu.r[0], 1 << 22 | 1 << 19 | 1 << 18);
+        assert_eq!(machine.bus.scs.mpu.count, 12);
+    }
+
+    #[test]
+    fn the_world_changes_around_the_watch() {
+        let mut machine = watch(&[0xE7FE], 1);
+        assert!(machine.flick());
+        assert!(machine.change_world(|world| world.motion = [0, 1000, 0]));
+        assert_eq!(machine.round_2().unwrap().world().motion, [0, 1000, 0]);
+        assert_eq!((machine.is_watch(), machine.console_uart()), (true, Some(CONSOLE_UART)));
     }
 }

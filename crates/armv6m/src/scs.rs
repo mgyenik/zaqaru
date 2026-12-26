@@ -215,6 +215,15 @@ impl Nvic {
         if a | b | c | d == 0 {
             return None;
         }
+        // An interrupt nobody enabled may stay pending for ever.
+        let enabled = |n: usize| u64::from(self.enabled[n]);
+        let could = a & (0xFFFF | enabled(0) << 16 | enabled(1) << 48)
+            | b & (enabled(1) >> 16 | enabled(2) << 16 | enabled(3) << 48)
+            | c & (enabled(3) >> 16 | enabled(4) << 16 | enabled(5) << 48)
+            | d & (enabled(5) >> 16 | enabled(6) << 16 | enabled(7) << 48);
+        if could == 0 {
+            return None;
+        }
         self.highest_of_pending()
     }
 

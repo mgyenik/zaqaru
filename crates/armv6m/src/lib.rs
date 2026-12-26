@@ -381,6 +381,11 @@ impl Machine {
         if elf::is_elf(image) {
             return Machine::new(part, &elf::flash_image(image, part.flash_base(), part.flash)?);
         }
+        // Zipped, as a flash that is mostly erased is best kept.
+        if image.starts_with(b"PK\x03\x04") {
+            let flash = zip::entry(image, "flash.bin").ok_or("the zip has no flash.bin in it")?;
+            return Machine::new(part, &flash);
+        }
         Machine::new(part, image)
     }
 
