@@ -43,9 +43,9 @@ a real watch is not told:
 Not here: a phone over Bluetooth. The controller answers the firmware's
 commands and the watch advertises, but there is no radio for anyone to
 hear it with. The bench's phone speaks Pebble Protocol on the firmware's
-console instead, a transport the firmware has for its developers, so the
-watch shows no phone in Settings though one sets its time and installs its
-apps. Nor is there sound: the microphone hears silence, and the speaker's
+console instead, a transport the firmware has for its developers: the
+watch counts it as its phone, shows it connected, and takes its time and
+its apps from it. Nor is there sound: the microphone hears silence, and the speaker's
 samples go nowhere.
 
 The model is made from Pebble OS's drivers and the parts' data sheets, and

@@ -139,7 +139,11 @@ screen("charging");
 const said = terminal.length;
 await after("zone 330 Asia/Kolkata", 500);
 const offset = board().watch.wall - Date.now() / 1000;
-await after("pbl pebble time show", 0);
+// The phone is done when the watch has its message; the firmware acts on it
+// when it gets to it.
+for (let asked = 0; asked < 8 && !/Region: Asia/.test(terminal.slice(said)); asked++) {
+  await after("pbl pebble time show", 250);
+}
 await after("pbl pebble version", 0);
 // An app, installed by the phone: the watch starts it. The charger's
 // notice is put away first, which would lie over it.

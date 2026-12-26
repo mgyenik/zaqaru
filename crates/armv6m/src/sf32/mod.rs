@@ -911,7 +911,11 @@ impl Sf32 {
             3 if dll & 1 != 0 => (u64::from(dll >> 2 & 0xF) + 1) * 24_000_000 >> (dll >> 13 & 1),
             _ => 48_000_000,
         };
-        crate::clock::Clocks::reset(system / u64::from(cfgr & 0xFF).max(1))
+        let mut clocks = crate::clock::Clocks::reset(system / u64::from(cfgr & 0xFF).max(1));
+        // The peripheral buses', each divided by a power of two.
+        clocks.pclk[0] = clocks.hclk >> (cfgr >> 8 & 7);
+        clocks.pclk[1] = clocks.hclk >> (cfgr >> 12 & 7);
+        clocks
     }
 
     // --- pins -----------------------------------------------------------
