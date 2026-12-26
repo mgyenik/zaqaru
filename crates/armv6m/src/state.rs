@@ -5,13 +5,17 @@
 //! condition flags, and the handful of special registers that decide
 //! privilege and which stack is current. ARMv7E-M adds to it — the Q and GE
 //! flags, the IT block's state, BASEPRI and FAULTMASK — and those fields
-//! simply stay zero on a core that has none. The NVIC's pending and active
-//! sets are not here — they are memory-mapped, so they live with the System
-//! Control Space in [`crate::scs`].
+//! simply stay zero on a core that has none. ARMv8-M adds the two stack
+//! limits, which stay zero likewise, and a limit of zero limits nothing.
+//! The NVIC's pending and active sets are not here — they are
+//! memory-mapped, so they live with the System Control Space in
+//! [`crate::scs`].
 
-/// Which processor this is. The two share the 16-bit Thumb set and the
+/// Which processor this is. They share the 16-bit Thumb set and the
 /// exception model's bones; ARMv7E-M adds Thumb-2's 32-bit encodings, the
-/// DSP instructions, configurable faults and BASEPRI on top.
+/// DSP instructions, configurable faults and BASEPRI on top, and ARMv8-M
+/// Mainline the stack limits, an MPU of bases and limits (PMSAv8), and
+/// the loads and stores that acquire and release.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Core {
     /// ARMv6-M.
@@ -19,6 +23,23 @@ pub enum Core {
     CortexM0Plus,
     /// ARMv7E-M.
     CortexM7,
+    /// ARMv8-M Mainline, with the DSP extension and the FPU. As a machine
+    /// has it that never leaves the state it resets into: with the
+    /// Security Extension that is Secure state, whose EXC_RETURN values
+    /// are ARMv7-M's bit for bit, and whose registers are the ones here.
+    CortexM33,
+}
+
+impl Core {
+    /// ARMv7-M's or later: Thumb-2, configurable faults, BASEPRI.
+    pub fn v7(self) -> bool {
+        self != Core::CortexM0Plus
+    }
+
+    /// ARMv8-M Mainline.
+    pub fn v8(self) -> bool {
+        self == Core::CortexM33
+    }
 }
 
 /// Which of the two execution modes the processor is in.
@@ -81,6 +102,14 @@ pub struct Cpu {
     /// CONTROL.FPCA: the current context has used the FPU, so an
     /// exception stacks its FP state too.
     pub fpca: bool,
+    /// MSPLIM and PSPLIM: the lowest each stack pointer may be set to by
+    /// an instruction or an exception's frame. ARMv8-M only; zero
+    /// elsewhere, which is no limit.
+    pub msplim: u32,
+    pub psplim: u32,
+    /// An instruction tried to move the stack pointer below its limit, and
+    /// was refused: the STKOF UsageFault the executor owes for it.
+    pub overflowed: bool,
 }
 
 /// Which registers the instruction executing has read and written, kept
@@ -121,12 +150,23 @@ impl Cpu {
 
     /// ARMv6-M has no unaligned stack pointer: bits 1:0 read as zero and
     /// ignore writes, whichever instruction writes them.
+    ///
+    /// ARMv8-M refuses one below the stack's limit (B3.21): the pointer
+    /// stays where it was, and the instruction faults.
     pub fn set_sp(&mut self, value: u32) {
-        if self.on_psp() {
-            self.psp = value & !3;
+        let value = value & !3;
+        if value < self.sp_limit() {
+            self.overflowed = true;
+        } else if self.on_psp() {
+            self.psp = value;
         } else {
-            self.msp = value & !3;
+            self.msp = value;
         }
+    }
+
+    /// The limit of the stack in use.
+    pub fn sp_limit(&self) -> u32 {
+        if self.on_psp() { self.psplim } else { self.msplim }
     }
 
     /// Register `n` as an operand.

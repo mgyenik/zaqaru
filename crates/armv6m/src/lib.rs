@@ -1,6 +1,7 @@
-//! An M-profile machine: a Cortex-M0+ (ARMv6-M) or Cortex-M7 (ARMv7E-M,
-//! with its FPU) interpreter, and enough of an STM32G0 or STM32H753 around
-//! it to boot Hubris.
+//! An M-profile machine: a Cortex-M0+ (ARMv6-M), Cortex-M7 (ARMv7E-M,
+//! with its FPU) or Cortex-M33 (ARMv8-M Mainline) interpreter, and enough
+//! of an STM32G0 or STM32H753 around it to boot Hubris — or of the board
+//! Pebble OS runs on in its own emulator, to boot a watch.
 //!
 //! The x86 machine next door runs *programs*, under a kernel of its own.
 //! This one runs a *kernel*: the code under test is the thing that owns
@@ -25,6 +26,9 @@
 //!   reaches it through.
 //! - [`bus`], [`part`], [`stm32g0`] and [`stm32h7`] — the rest of the
 //!   address space, and the peripherals in it.
+//! - [`pebble`] — the other machine: the devices of Pebble OS's emulator
+//!   board, a display and buttons and a touchscreen among them; and
+//!   [`elf`], for a firmware handed over as one.
 //! - [`net`] — a host at the other end of an H7's Ethernet cable.
 //! - [`Machine`] — the run loop.
 //!
@@ -42,6 +46,7 @@ pub mod dap;
 pub mod debug;
 pub mod devices;
 pub mod dwarf;
+pub mod elf;
 pub mod exception;
 pub mod eth_h7;
 pub mod exec;
@@ -57,6 +62,8 @@ pub mod names;
 pub mod ops;
 pub mod net;
 pub mod part;
+pub mod pebble;
+pub mod phone;
 pub mod provenance;
 pub mod quadspi;
 pub mod scs;
@@ -122,6 +129,9 @@ pub enum Fault {
     /// Popping an exception frame faulted, returning from `exception`.
     /// ARMv7-M only: ARMv6-M reports it as the MemManage it is.
     Unstacking { exception: u32 },
+    /// An instruction would have moved the stack pointer below its limit.
+    /// ARMv8-M only.
+    StackOverflow,
 }
 
 /// Why [`Machine::run`] returned.
@@ -354,11 +364,23 @@ impl Machine {
             part::Family::G0 => 32,
             // 150 lines, as ICTR counts them.
             part::Family::H7 => 160,
+            // Thirteen lines, as ICTR counts them.
+            part::Family::Pebble => 32,
         };
         machine.period = clock::Clocks::period(machine.bus.soc.clocks().core);
         machine.reset_core()?;
         machine.retime();
         Ok(machine)
+    }
+
+    /// As [`Machine::new`], with the image either flat — flash from its
+    /// start — or an ELF executable, whose segments are put where they
+    /// load (see [`elf`]).
+    pub fn from_image(part: part::Part, image: &[u8]) -> Result<Machine, String> {
+        if elf::is_elf(image) {
+            return Machine::new(part, &elf::flash_image(image, part.flash_base(), part.flash)?);
+        }
+        Machine::new(part, image)
     }
 
     /// The same machine with a different processor in it, out of reset.
@@ -385,6 +407,7 @@ impl Machine {
         let acr = match &self.bus.soc {
             bus::Soc::G0(soc) => soc.flash_interface.acr(),
             bus::Soc::H7(soc) => soc.flash_interface.acr(),
+            bus::Soc::Pebble(_) => 0,
         };
         self.timing = timing::Timing::new(self.part.family, &clocks, acr, self.bus.scs.ccr);
     }
@@ -667,6 +690,9 @@ impl Machine {
             if due <= self.time {
                 self.bus.now = self.time;
                 self.bus.soc.advance(self.time);
+                if self.bus.soc.wants_reset() {
+                    self.bus.scs.reset_requested = true;
+                }
                 // A frame all in goes to the receive DMA.
                 self.bus.run_dma();
                 self.drain_edges();
@@ -740,6 +766,10 @@ impl Machine {
         self.bus.now = self.time;
         if Self::touches_systick(addr, len as u32) {
             self.sync_systick();
+        }
+        // What is pending is what the peripherals' lines have raised by now.
+        if (0xE000_E200..0xE000_E300).contains(&addr) || addr == 0xE000_ED04 {
+            self.sample_interrupts();
         }
         (0..len as u32)
             .map(|i| {
@@ -817,7 +847,7 @@ impl Machine {
         });
         let n = match self.core {
             Core::CortexM0Plus => (self.priority >= 0).then_some(HARD_FAULT),
-            Core::CortexM7 => {
+            Core::CortexM7 | Core::CortexM33 => {
                 let n = self.syndrome(fault);
                 self.escalate(n)
             }
@@ -848,6 +878,7 @@ impl Machine {
             Fault::InvPc => self.record_fault(USAGE_FAULT, cfsr::INVPC, None),
             Fault::NoCoprocessor { .. } => self.record_fault(USAGE_FAULT, cfsr::NOCP, None),
             Fault::DivideByZero => self.record_fault(USAGE_FAULT, cfsr::DIVBYZERO, None),
+            Fault::StackOverflow => self.record_fault(USAGE_FAULT, cfsr::STKOF, None),
             // An SVC that could not be taken, and a fault deriving from a
             // frame, are HardFaults by the time they get here.
             Fault::SvcEscalation | Fault::Stacking { .. } | Fault::Unstacking { .. } => {
@@ -923,6 +954,7 @@ impl Machine {
         match &mut self.bus.soc {
             crate::bus::Soc::G0(soc) => &mut soc.trace,
             crate::bus::Soc::H7(soc) => &mut soc.trace,
+            crate::bus::Soc::Pebble(soc) => &mut soc.trace,
         }
     }
 
@@ -949,16 +981,80 @@ impl Machine {
     /// What the panel on the LTDC shows now, and how many frames it has
     /// been shown: see [`ltdc`]. `None` if there is no LTDC or it is off.
     pub fn screen(&self) -> Option<(ltdc::Screen, u64)> {
-        let crate::bus::Soc::H7(soc) = &self.bus.soc else { return None };
-        let screen = soc.ltdc.scan(|address, length| self.bus.peek_bytes(address, length))?;
-        Some((screen, soc.ltdc.frames))
+        match &self.bus.soc {
+            crate::bus::Soc::H7(soc) => {
+                let screen = soc.ltdc.scan(|address, length| self.bus.peek_bytes(address, length))?;
+                Some((screen, soc.ltdc.frames))
+            }
+            // The Pebble machine's display shows its own framebuffer.
+            crate::bus::Soc::Pebble(soc) => {
+                let framebuffer = self.bus.rams.iter().find(|ram| ram.base == pebble::FRAMEBUFFER_BASE)?;
+                Some((soc.display.scan(&framebuffer.bytes[..soc.framebuffer_len()])?, soc.display.frames))
+            }
+            crate::bus::Soc::G0(_) => None,
+        }
+    }
+
+    /// Whether the panel is round, its corners cut off.
+    pub fn screen_is_round(&self) -> bool {
+        matches!(&self.bus.soc, crate::bus::Soc::Pebble(soc) if soc.display.flags & pebble::DISP_ROUND != 0)
+    }
+
+    /// How bright a watch's backlight is, 0 to 100, or `None` on a board
+    /// with none.
+    pub fn backlight(&self) -> Option<u8> {
+        match &self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => Some(soc.display.backlight_percent()),
+            _ => None,
+        }
+    }
+
+    /// A finger put on the touchscreen at a pixel, moved there, or lifted
+    /// (`None`). False if the board has no touchscreen.
+    pub fn touch(&mut self, at: Option<(u16, u16)>) -> bool {
+        let crate::bus::Soc::Pebble(soc) = &mut self.bus.soc else { return false };
+        soc.touch(at);
+        self.sample_interrupts();
+        true
+    }
+
+    /// Says what time it is, in seconds since 1970, for a board with a
+    /// clock that keeps wall time. Otherwise nothing.
+    pub fn set_wall_clock(&mut self, seconds: u64) {
+        if let crate::bus::Soc::Pebble(soc) = &mut self.bus.soc {
+            soc.set_wall(seconds, self.time);
+        }
+    }
+
+    /// What time such a clock says it is now: what it was told, or what
+    /// its firmware has set it to since.
+    pub fn wall_clock(&self) -> Option<u64> {
+        match &self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => Some(soc.wall(self.time)),
+            _ => None,
+        }
+    }
+
+    /// Puts `contents` at the start of the Pebble machine's external
+    /// flash, which is otherwise erased.
+    pub fn load_external_flash(&mut self, contents: &[u8]) -> Result<(), String> {
+        let crate::bus::Soc::Pebble(soc) = &mut self.bus.soc else {
+            return Err(format!("the {} has no external flash", self.part.name));
+        };
+        if contents.len() > soc.extflash.len() {
+            return Err(format!("{} bytes for an external flash of {}", contents.len(), soc.extflash.len()));
+        }
+        soc.extflash.fill(0xFF);
+        soc.extflash[..contents.len()].copy_from_slice(contents);
+        Ok(())
     }
 
     /// The memory the LTDC's layers scan out: see [`ltdc::Ltdc::scanned`].
     pub fn scanned(&self) -> Vec<ltdc::Scanned> {
         match &self.bus.soc {
             crate::bus::Soc::H7(soc) => soc.ltdc.scanned(),
-            crate::bus::Soc::G0(_) => Vec::new(),
+            crate::bus::Soc::Pebble(soc) => soc.display.scanned().into_iter().collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -967,6 +1063,7 @@ impl Machine {
     pub fn frames_shown(&self) -> u64 {
         match &self.bus.soc {
             crate::bus::Soc::H7(soc) => soc.ltdc.frames,
+            crate::bus::Soc::Pebble(soc) => soc.display.frames,
             crate::bus::Soc::G0(_) => 0,
         }
     }
@@ -993,6 +1090,7 @@ impl Machine {
         match &self.bus.soc {
             crate::bus::Soc::G0(soc) => soc.ports(),
             crate::bus::Soc::H7(soc) => soc.ports(),
+            crate::bus::Soc::Pebble(soc) => soc.ports(),
         }
     }
 

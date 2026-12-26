@@ -1,0 +1,14 @@
+# Registers that read differently here than on Pebble OS's own emulator,
+# and why. Anything not listed has to read the same: see pebble_reference.rs.
+
+# The clock. The reference's follows its host's, whatever it is told at
+# launch; this machine's says what it was set to, and zero until then.
+40005000
+
+# SCR. The reference keeps every bit written to it but one; here only the
+# bits the architecture defines are kept, and the rest read as zero.
+e000ed10
+
+# DEMCR. The reference has no debug registers, its debugger being outside
+# the machine; here a debug probe is part of it, and DEMCR is the probe's.
+e000edfc

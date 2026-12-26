@@ -46,6 +46,8 @@ const EXC_RETURN_BASIC: u32 = 1 << 4;
 enum StackFault {
     MemManage,
     Bus,
+    /// The frame would reach below the stack's limit. ARMv8-M only.
+    Overflow,
 }
 
 impl Machine {
@@ -92,6 +94,15 @@ impl Machine {
 
         let privileged = self.cpu.privileged();
         let mut stacked = None;
+        // A frame that would reach below the stack's limit is not pushed
+        // at all, and the stack pointer is left at the limit (B3.21): a
+        // limit of zero, which every core before ARMv8-M has, limits
+        // nothing.
+        let limit = self.cpu.sp_limit();
+        let (frame, values) = if frame < limit { (limit, Vec::new()) } else { (frame, values) };
+        if values.is_empty() {
+            stacked = Some(StackFault::Overflow);
+        }
         // Only who is writing: `bus.now` is left as the last access left
         // it, as it always was here, so what a frame stacked into a
         // peripheral does is unchanged — and the frame's words are marked
@@ -132,6 +143,7 @@ impl Machine {
                     (Core::CortexM0Plus, _) => HARD_FAULT,
                     (_, StackFault::MemManage) => self.record_fault(MEM_MANAGE, cfsr::MSTKERR, None),
                     (_, StackFault::Bus) => self.record_fault(BUS_FAULT, cfsr::STKERR, None),
+                    (_, StackFault::Overflow) => self.record_fault(USAGE_FAULT, cfsr::STKOF, None),
                 };
                 // A task that overflows its stack faults on the push, and
                 // its fault's own push faults the same way; that is still a
@@ -172,7 +184,11 @@ impl Machine {
         }
         let time = self.time;
         let signal = match n {
-            SVCALL => crate::trace::Signal::Syscall { r11: asked.0, r4: asked.1, r5: asked.2 },
+            // A supervisor call read as Hubris's, which is what runs on the
+            // STM32s; Pebble OS's registers at one mean other things.
+            SVCALL if self.part.family != crate::part::Family::Pebble => {
+                crate::trace::Signal::Syscall { r11: asked.0, r4: asked.1, r5: asked.2 }
+            }
             n => crate::trace::Signal::Exception { number: n as u16 },
         };
         self.trace().record(time, signal);
@@ -372,7 +388,7 @@ impl Machine {
     /// returns to wherever the abandoned return was going.
     fn unstacking_fault(&mut self, why: StackFault, exc_return: u32, mode: Mode, on_psp: bool) -> Result<(), Fault> {
         let (n, bits) = match why {
-            StackFault::MemManage => (MEM_MANAGE, cfsr::MUNSTKERR),
+            StackFault::MemManage | StackFault::Overflow => (MEM_MANAGE, cfsr::MUNSTKERR),
             StackFault::Bus => (BUS_FAULT, cfsr::UNSTKERR),
         };
         let exception = self.cpu.ipsr;

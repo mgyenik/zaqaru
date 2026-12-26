@@ -11,7 +11,8 @@
 //!   kernel's entry points at one priority, AIRCR to reset, VTOR, and on
 //!   ARMv7-M the fault enables and the fault status registers a fault
 //!   handler reads to find out what happened;
-//! - [`Mpu`], the PMSAv7 regions task isolation is made of.
+//! - [`Mpu`], the regions task isolation is made of: PMSAv7's, each a
+//!   power of two in size, or on ARMv8-M PMSAv8's, each a base and a limit.
 //!
 //! These are the registers the Hubris FAQ says QEMU gets wrong, so the
 //! rules below are written from the ARMv6-M and ARMv7-M Architecture
@@ -388,18 +389,57 @@ impl Region {
     }
 }
 
+impl Region {
+    /// What a PMSAv8 region — `rbar` its RBAR, `rasr` its RLAR — says
+    /// about an access, if it covers the address at all (B3.9, and
+    /// `MPU_RBAR` and `MPU_RLAR` in D1.2): from its base to its limit, both
+    /// in 32-byte granules, read and written as AP says and executed
+    /// unless XN.
+    fn decide_v8(&self, addr: u32, access: Access, privileged: bool) -> Option<bool> {
+        if self.rasr & 1 == 0 || addr < self.rbar & !0x1F || addr > self.rasr | 0x1F {
+            return None;
+        }
+        let read = access != Access::Write;
+        let allowed = match self.rbar >> 1 & 3 {
+            0b00 => privileged,
+            0b01 => true,
+            0b10 => privileged && read,
+            _ => read,
+        };
+        Some(allowed && !(access == Access::Execute && self.rbar & 1 != 0))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Mpu {
     pub ctrl: u32,
     pub rnr: u32,
-    /// Eight on a Cortex-M0+, sixteen on an STM32H7's Cortex-M7; the rest
-    /// stay disabled.
+    /// Eight on a Cortex-M0+, sixteen on an STM32H7's Cortex-M7 and on a
+    /// Cortex-M33; the rest stay disabled. On ARMv8-M a region's `rasr` is
+    /// its RLAR.
     pub regions: [Region; 16],
+    /// PMSAv8, as ARMv8-M has it.
+    pub v8: bool,
+    /// MAIR0 and MAIR1: what kind of memory each attribute index names.
+    /// Kept for software to read back; every kind of memory is the same
+    /// to this machine.
+    pub mair: [u32; 2],
     /// How many regions there are, as MPU_TYPE.DREGION says.
     pub count: usize,
     /// Counts writes to the MPU's registers, so that a verdict cached
     /// against one configuration is never used under another.
     pub epoch: u32,
+}
+
+impl Mpu {
+    /// The region a PMSAv8 RBAR or RLAR at `addr` is: RNR's own, or
+    /// through alias n the nth of the four RNR's is in.
+    fn aliased(&self, addr: u32) -> usize {
+        match (addr - 0xE000_ED9C) / 8 {
+            0 => self.rnr as usize,
+            n => (self.rnr as usize & !3) + n as usize,
+        }
+    }
 }
 
 const MPU_ENABLE: u32 = 1 << 0;
@@ -421,6 +461,16 @@ impl Mpu {
             self.ctrl & MPU_ENABLE != 0 && !(negative_priority && self.ctrl & MPU_HFNMIENA == 0);
         if !enabled {
             return default_map_permits(addr, access);
+        }
+        if self.v8 {
+            // Regions may not overlap: an address in two of them is in
+            // neither, and faults whoever asks (B3.9).
+            let mut hits = self.regions[..self.count].iter().filter_map(|region| region.decide_v8(addr, access, privileged));
+            return match (hits.next(), hits.next()) {
+                (Some(allowed), None) => allowed,
+                (Some(_), Some(_)) => false,
+                (None, _) => privileged && self.ctrl & MPU_PRIVDEFENA != 0 && default_map_permits(addr, access),
+            };
         }
         // Higher-numbered regions take precedence where they overlap.
         for region in self.regions[..self.count].iter().rev() {
@@ -468,6 +518,8 @@ pub mod cfsr {
     pub const NOCP: u32 = 1 << 19;
     pub const UNALIGNED: u32 = 1 << 24;
     pub const DIVBYZERO: u32 = 1 << 25;
+    /// ARMv8-M: a stack pointer below its limit.
+    pub const STKOF: u32 = 1 << 20;
 }
 
 /// HFSR.VECTTBL and HFSR.FORCED.
@@ -507,7 +559,33 @@ pub struct Scs {
     pub boot: u32,
     /// CSSELR: which cache CCSIDR describes.
     pub csselr: u32,
+    /// What a Cortex-M33 with the Security Extension keeps of it, for
+    /// software that never leaves Secure state — which is all the model
+    /// runs: NSACR, the SAU's control, region number and eight regions,
+    /// and SHCSR's SecureFault bits. Kept, read back, and nothing else.
+    pub security: Security,
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct Security {
+    pub nsacr: u32,
+    pub sau_ctrl: u32,
+    pub sau_rnr: u32,
+    pub sau: [(u32, u32); 8],
+    pub shcsr: u32,
+}
+
+/// SHCSR's bits for SecureFault — active, enabled, pending — and for a
+/// pended HardFault, which ARMv8-M adds.
+const SHCSR_SECURITY: u32 = 1 << 4 | 1 << 19 | 1 << 20 | 1 << 21;
+
+/// A Cortex-M33's identification, ID_PFR0 at 0xE000ED40 to ID_ISAR5: Thumb
+/// with the Main extension and the Security Extension, the DSP and
+/// floating-point instructions, an ARMv8-M debug architecture.
+const ID_CORTEX_M33: [u32; 14] = [
+    0x0000_0030, 0x0000_0210, 0x0020_0000, 0, 0x0010_1F40, 0, 0x0100_0000, 0, 0x0110_1110, 0x0221_2000, 0x2023_2232, 0x0111_1131,
+    0x0131_0132, 0,
+];
 
 /// CCR.UNALIGN_TRP: fault every unaligned access, as ARMv6-M always does.
 pub const CCR_UNALIGN_TRP: u32 = 1 << 3;
@@ -526,6 +604,8 @@ pub const SHCSR_USGFAULTENA: u32 = 1 << 18;
 const CPUID_CORTEX_M0PLUS: u32 = 0x410C_C601;
 /// Cortex-M7 r1p2, which is what an STM32H7 has.
 const CPUID_CORTEX_M7: u32 = 0x411F_C272;
+/// Cortex-M33 r0p3.
+const CPUID_CORTEX_M33: u32 = 0x410F_D213;
 const AIRCR_VECTKEY: u32 = 0x05FA;
 
 /// SHCSR's active and pending bits, and the exception each stands for
@@ -560,11 +640,22 @@ impl Scs {
                 self.mpu.count = 16;
                 self.fpccr = crate::fpu::FPCCR_ASPEN | crate::fpu::FPCCR_LSPEN;
             }
+            Core::CortexM33 => {
+                // ARMv8-M has no base level to return to: NONBASETHRDENA
+                // reads as one, as STKALIGN does.
+                self.ccr = CCR_STKALIGN | CCR_NONBASETHRDENA;
+                // Three priority bits, the fewest ARMv8-M Mainline allows.
+                self.nvic.mask = 0xE0;
+                self.mpu.count = 16;
+                self.mpu.v8 = true;
+                // FPCCR.S: the floating-point context is Secure state's.
+                self.fpccr = crate::fpu::FPCCR_ASPEN | crate::fpu::FPCCR_LSPEN | 1 << 2;
+            }
         }
     }
 
     fn v7(&self) -> bool {
-        self.core != Core::CortexM0Plus
+        self.core.v7()
     }
 
     /// Runs the clock for `n` cycles.
@@ -610,6 +701,9 @@ impl Scs {
             0xE000_E018 => self.systick.cvr,
             // CALIB: a reference clock (NOREF clear) that does not divide
             // a 10 ms period exactly (SKEW), and no calibration value.
+            // On the Pebble machine's Cortex-M33, a 1 MHz reference: 10 ms
+            // is 10,000 of its ticks.
+            0xE000_E01C if self.mpu.v8 => 9_999,
             0xE000_E01C => 1 << 30,
             0xE000_E100..=0xE000_E33F => {
                 let word = (addr & 0x7F) / 4;
@@ -630,6 +724,7 @@ impl Scs {
             0xE000_ED00 => match self.core {
                 Core::CortexM0Plus => CPUID_CORTEX_M0PLUS,
                 Core::CortexM7 => CPUID_CORTEX_M7,
+                Core::CortexM33 => CPUID_CORTEX_M33,
             },
             0xE000_ED04 => {
                 let vectpending = nvic.highest_pending().map_or(0, |(n, _)| n);
@@ -663,8 +758,16 @@ impl Scs {
                 for (bit, n) in SHCSR_PENDED {
                     value |= (nvic.pending.contains(n) as u32) << bit;
                 }
-                value
+                value | self.security.shcsr
             }
+            0xE000_ED40..=0xE000_ED77 if self.mpu.v8 => ID_CORTEX_M33[((addr - 0xE000_ED40) / 4) as usize],
+            0xE000_ED8C if self.mpu.v8 => self.security.nsacr,
+            0xE000_EDD0 if self.mpu.v8 => self.security.sau_ctrl,
+            // SAU_TYPE: eight regions.
+            0xE000_EDD4 if self.mpu.v8 => self.security.sau.len() as u32,
+            0xE000_EDD8 if self.mpu.v8 => self.security.sau_rnr,
+            0xE000_EDDC if self.mpu.v8 => self.security.sau[self.security.sau_rnr as usize].0,
+            0xE000_EDE0 if self.mpu.v8 => self.security.sau[self.security.sau_rnr as usize].1,
             0xE000_ED28 if v7 => self.faults.cfsr,
             0xE000_ED2C if v7 => self.faults.hfsr,
             0xE000_ED34 if v7 => self.faults.mmfar,
@@ -674,6 +777,11 @@ impl Scs {
             // instruction and data caches; CTR, 32-byte lines; CCSIDR, the
             // M7's 16 KiB of each as an H7 has them, the data cache 4-way
             // and write-back, the instruction cache 2-way.
+            // A Cortex-M33 has no caches: CLIDR says so, and CTR only its
+            // format.
+            0xE000_ED78 if self.mpu.v8 => 0,
+            0xE000_ED7C if self.mpu.v8 => 0x8000_C000,
+            0xE000_ED80 if self.mpu.v8 => 0,
             0xE000_ED78 if v7 => 0x0900_0003,
             0xE000_ED7C if v7 => 0x8303_C003,
             0xE000_ED80 if v7 => if self.csselr & 1 == 0 { 0xF00F_E019 } else { 0x201F_E009 },
@@ -686,6 +794,9 @@ impl Scs {
             0xE000_EF3C if v7 => self.fpdscr,
             // MVFR0–2: an FPv5 FPU with single and double precision, as an
             // STM32H7's Cortex-M7 has.
+            // A Cortex-M33's is single precision only.
+            0xE000_EF40 if self.mpu.v8 => 0x1011_0021,
+            0xE000_EF44 if self.mpu.v8 => 0x1100_0011,
             0xE000_EF40 if v7 => 0x1011_0221,
             0xE000_EF44 if v7 => 0x1200_0011,
             0xE000_EF48 if v7 => 0x0000_0040,
@@ -693,6 +804,13 @@ impl Scs {
             0xE000_ED90 => (self.mpu.count as u32) << 8,
             0xE000_ED94 => self.mpu.ctrl,
             0xE000_ED98 => self.mpu.rnr,
+            // PMSAv8: RBAR and RLAR, and their three aliases, which are the
+            // other regions of the four RNR's is in; then MAIR0 and MAIR1.
+            0xE000_ED9C..=0xE000_EDBB if self.mpu.v8 => {
+                let region = &self.mpu.regions[self.mpu.aliased(addr)];
+                if (addr - 0xE000_ED9C) % 8 == 0 { region.rbar } else { region.rasr }
+            }
+            0xE000_EDC0 | 0xE000_EDC4 if self.mpu.v8 => self.mpu.mair[(addr as usize - 0xE000_EDC0) / 4],
             // RBAR and RASR, and on ARMv7-M their three aliases.
             0xE000_ED9C..=0xE000_EDA3 | 0xE000_EDA4..=0xE000_EDBB if v7 || addr <= 0xE000_EDA3 => {
                 let region = &self.mpu.regions[self.mpu.rnr as usize];
@@ -780,13 +898,21 @@ impl Scs {
             // ARMv6-M's CCR is fixed. ARMv7-M's takes the traps, BFHFNMIGN,
             // USERSETMPEND and NONBASETHRDENA, and keeps STKALIGN, which the
             // M7 has as one; its cache and branch-predictor enables read back.
+            0xE000_ED14 if self.mpu.v8 => self.ccr = value & 0x0000_011A | CCR_STKALIGN | CCR_NONBASETHRDENA,
             0xE000_ED14 if v7 => self.ccr = value & 0x0007_011B | CCR_STKALIGN,
             0xE000_ED18..=0xE000_ED23 => {
                 let i = (addr - 0xE000_ED18) as usize;
                 for (k, byte) in value.to_le_bytes().into_iter().enumerate() {
                     let n = 4 + i + k;
                     // ARMv6-M has only SVCall, PendSV and SysTick's.
-                    let implemented = if v7 { !matches!(n, 7..=10 | 13) } else { matches!(n, 11 | 14 | 15) };
+                    // ARMv8-M has SecureFault's too, where ARMv7-M has none.
+                    let implemented = if self.mpu.v8 {
+                        !matches!(n, 8..=10 | 13)
+                    } else if v7 {
+                        !matches!(n, 7..=10 | 13)
+                    } else {
+                        matches!(n, 11 | 14 | 15)
+                    };
                     if implemented {
                         nvic.shpr[i + k] = byte & nvic.mask;
                     }
@@ -794,6 +920,9 @@ impl Scs {
             }
             0xE000_ED24 if v7 => {
                 self.fault_enables = value & (SHCSR_MEMFAULTENA | SHCSR_BUSFAULTENA | SHCSR_USGFAULTENA);
+                if self.mpu.v8 {
+                    self.security.shcsr = value & SHCSR_SECURITY;
+                }
                 // The active and pending bits are writable, and software
                 // that has to tidy up after a derived fault — Hubris's
                 // fault handler — writes them.
@@ -820,13 +949,26 @@ impl Scs {
             0xE000_ED84 if v7 => self.csselr = value & 1,
             // ASPEN, LSPEN and the context bits; LSPACT stays clear, since
             // stacking is never lazy here.
+            // ARMv8-M's has more of them: which state the context is, the
+            // other faults' readiness, and what is cleared on return.
+            0xE000_EF34 if self.mpu.v8 => self.fpccr = value & 0xFC00_07FF,
             0xE000_EF34 if v7 => self.fpccr = value & 0xC000_013A,
+            0xE000_ED8C if self.mpu.v8 => self.security.nsacr = value & 0xC00,
+            0xE000_EDD0 if self.mpu.v8 => self.security.sau_ctrl = value & 3,
+            0xE000_EDD8 if self.mpu.v8 => {
+                if (value as usize) < self.security.sau.len() {
+                    self.security.sau_rnr = value;
+                }
+            }
+            0xE000_EDDC if self.mpu.v8 => self.security.sau[self.security.sau_rnr as usize].0 = value & !0x1F,
+            0xE000_EDE0 if self.mpu.v8 => self.security.sau[self.security.sau_rnr as usize].1 = value & !0x1C,
             0xE000_EF38 if v7 => self.fpcar = value & !7,
             0xE000_EF3C if v7 => self.fpdscr = value & 0x07C0_0000,
             0xE000_ED94..=0xE000_EDBB => {
                 self.mpu.epoch = self.mpu.epoch.wrapping_add(1);
                 self.write_mpu(addr, value);
             }
+            0xE000_EDC0 | 0xE000_EDC4 if self.mpu.v8 => self.mpu.mair[(addr as usize - 0xE000_EDC0) / 4] = value,
             // STIR: pends an interrupt by number.
             0xE000_EF00 if v7 => {
                 let irq = value & 0x1FF;
@@ -843,7 +985,21 @@ impl Scs {
         let regions = self.mpu.count as u32;
         match addr {
             0xE000_ED94 => self.mpu.ctrl = value & 0b111,
+            // PMSAv8 leaves the number be when there is no such region.
+            0xE000_ED98 if self.mpu.v8 => {
+                if value < regions {
+                    self.mpu.rnr = value;
+                }
+            }
             0xE000_ED98 => self.mpu.rnr = value & (regions - 1),
+            _ if self.mpu.v8 => {
+                let region = &mut self.mpu.regions[self.mpu.aliased(addr)];
+                if (addr - 0xE000_ED9C) % 8 == 0 {
+                    region.rbar = value;
+                } else {
+                    region.rasr = value;
+                }
+            }
             _ if addr > 0xE000_EDA3 && !self.v7() => {}
             _ if (addr - 0xE000_ED9C) % 8 == 0 => {
                 // VALID selects the region from the write itself.

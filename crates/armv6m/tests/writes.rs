@@ -151,3 +151,43 @@ fn part_of_a_ram_stops_at_its_end_however_long_it_is_asked_for() {
     assert_eq!(m.bus.written_in(0, 4, last, u32::MAX - 8), Some(vec![(0, stamp)]));
     assert_eq!(m.bus.written_in(0, 4, last, u32::MAX), Some(vec![(0, stamp)]));
 }
+
+#[test]
+fn a_watch_s_framebuffer_says_who_drew_what_its_panel_shows_and_its_psram_nothing() {
+    use armv6m::pebble::{FRAMEBUFFER_BASE, FRAMEBUFFER_MARKED, PSRAM_BASE};
+    let mut image = vec![0u8; 0x200];
+    image[0..4].copy_from_slice(&(SRAM_BASE + 0x2000).to_le_bytes());
+    image[4..8].copy_from_slice(&0x101u32.to_le_bytes());
+    let mut m = Machine::from_image(armv6m::part::PEBBLE, &image).unwrap();
+    // A pixel of the last row a Round 2 shows; a word past what is marked;
+    // and the heap.
+    let pixel = FRAMEBUFFER_BASE + 259 * 260 + 259;
+    let past = FRAMEBUFFER_BASE + FRAMEBUFFER_MARKED as u32;
+    for at in [pixel, past, past - 2, PSRAM_BASE + 0x100] {
+        assert!(m.debug_write(at, &[1, 2, 3, 4]));
+    }
+    assert_eq!(m.bus.last_write(pixel).map(|mark| mark.writer), Some(BY_PROBE));
+    assert_eq!(m.bus.last_write(past - 2).map(|mark| mark.writer), Some(BY_PROBE), "a write across the end marks what is marked");
+    assert_eq!(m.bus.last_write(past), None);
+    assert_eq!(m.bus.last_write(PSRAM_BASE + 0x100), None);
+    assert_eq!(m.bus.read(past, 4), Ok(0x0403_0403), "though both were written");
+}
+
+#[test]
+fn a_watch_s_panel_says_where_in_memory_its_picture_is() {
+    let mut image = vec![0u8; 0x200];
+    image[0..4].copy_from_slice(&(SRAM_BASE + 0x2000).to_le_bytes());
+    image[4..8].copy_from_slice(&0x101u32.to_le_bytes());
+    let mut m = Machine::from_image(armv6m::part::PEBBLE, &image).unwrap();
+    assert_eq!(m.scanned(), [], "dark, it shows nothing");
+    // A Round 2's panel, as its driver describes it — its size, a byte a
+    // pixel, round — and the display's control register: on.
+    for (register, value) in [(0x08, 260), (0x0C, 260), (0x10, 8), (0x30, 260), (0x14, 1), (0x00, 1)] {
+        m.bus.write(0x4000_8000 + register, 4, value).unwrap();
+    }
+    let [layer] = m.scanned().try_into().unwrap();
+    assert_eq!((layer.address, layer.pitch, layer.width, layer.height), (armv6m::pebble::FRAMEBUFFER_BASE, 260, 260, 260));
+    assert_eq!(layer.format.bytes(), 1);
+    // Pebble's 64 colours: two bits each of red, green and blue.
+    assert_eq!(layer.clut.as_ref().map(|clut| (clut.len(), clut[0b11_00_01])), Some((256, 0xFF0055)));
+}

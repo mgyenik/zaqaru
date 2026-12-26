@@ -16,6 +16,7 @@ pub fn block(soc: &Soc, address: u32) -> Option<(&'static str, u32)> {
     let table: &[(&str, u32, u32)] = match soc {
         Soc::H7(_) => H7,
         Soc::G0(_) => G0,
+        Soc::Pebble(_) => PEBBLE,
     };
     table
         .iter()
@@ -31,7 +32,9 @@ pub fn data_register(soc: &Soc, address: u32) -> Option<String> {
     let (name, base) = block(soc, address)?;
     let offset = address - base;
     let h7 = matches!(soc, Soc::H7(_));
-    let register = if name.starts_with("I2C") && offset == 0x24 {
+    let register = if matches!(soc, Soc::Pebble(_)) {
+        if name.starts_with("UART") && offset == 0 { "DATA" } else { return None }
+    } else if name.starts_with("I2C") && offset == 0x24 {
         "RXDR"
     } else if name.starts_with("SPI") && offset == if h7 { 0x30 } else { 0x0C } {
         if h7 { "RXDR" } else { "DR" }
@@ -44,6 +47,29 @@ pub fn data_register(soc: &Soc, address: u32) -> Option<String> {
 }
 
 const K: u32 = 1024;
+
+/// The Pebble emulator machine's: see [`crate::pebble`].
+const PEBBLE: &[(&str, u32, u32)] = &[
+    ("flash", 0x0000_0000, 4096 * K),
+    ("external flash", 0x1000_0000, 32768 * K),
+    ("SRAM", 0x2000_0000, 512 * K),
+    ("UART0", 0x4000_0000, 4 * K),
+    ("UART1", 0x4000_1000, 4 * K),
+    ("UART2", 0x4000_2000, 4 * K),
+    ("TIMER0", 0x4000_3000, 4 * K),
+    ("TIMER1", 0x4000_4000, 4 * K),
+    ("RTC", 0x4000_5000, 4 * K),
+    ("GPIO", 0x4000_6000, 4 * K),
+    ("SYSCTRL", 0x4000_7000, 4 * K),
+    ("DISPLAY", 0x4000_8000, 4 * K),
+    ("EXTFLASH", 0x4001_0000, 4 * K),
+    ("TOUCH", 0x4001_1000, 4 * K),
+    ("AUDIO", 0x4001_2000, 4 * K),
+    ("WATCHDOG", 0x4001_3000, 4 * K),
+    ("UART3", 0x4001_4000, 4 * K),
+    ("framebuffer", 0x5000_0000, 4096 * K),
+    ("PSRAM", 0x6000_0000, 16384 * K),
+];
 
 /// The Cortex-M core's own: the System Control Space, by block.
 const CORE: &[(&str, u32, u32)] = &[

@@ -78,7 +78,7 @@ const DWT_COMPARATORS: usize = 4;
 fn comparators(core: Core) -> (usize, usize) {
     match core {
         Core::CortexM0Plus => (4, 2),
-        Core::CortexM7 => (8, 4),
+        Core::CortexM7 | Core::CortexM33 => (8, 4),
     }
 }
 
@@ -205,6 +205,9 @@ fn identification(core: Core, dev_id: u16, addr: u32) -> Option<u32> {
         (Core::CortexM7, DWT) => (ARM, 0x002, 0xE),
         (Core::CortexM7, BPU) => (ARM, 0x00E, 0xE),
         (Core::CortexM7, ITM) => (ARM, 0x001, 0xE),
+        // A Cortex-M33's, under one ROM table as a Cortex-M0+'s are.
+        (Core::CortexM33, ROM_TABLE) => (ARM, 0x4C9, 0x1),
+        (Core::CortexM33, SCS | DWT | BPU) => (ARM, 0xD21, 0xE),
         _ => return None,
     };
     Some(coresight_id(addr & 0xFFF, continuation, code, part, class))
@@ -231,7 +234,7 @@ pub fn coresight_id(offset: u32, continuation: u32, code: u32, part: u32, class:
 fn rom_entry(core: Core, table: u32, offset: u32) -> u32 {
     let entry = |component: u32| component.wrapping_sub(table) | 3;
     let entries: &[u32] = match (core, table) {
-        (Core::CortexM0Plus, ROM_TABLE) => &[SCS, DWT, BPU],
+        (Core::CortexM0Plus | Core::CortexM33, ROM_TABLE) => &[SCS, DWT, BPU],
         (Core::CortexM7, ROM_TABLE) => &[SCS, DWT, BPU, ITM],
         (Core::CortexM7, CHIP_ROM_TABLE) => &[ROM_TABLE],
         _ => &[],
@@ -275,7 +278,7 @@ impl Machine {
         if !answers(core, addr) {
             return None;
         }
-        let v7 = core == Core::CortexM7;
+        let v7 = core.v7();
         let (bpus, dwts) = comparators(core);
         let d = &mut self.debug;
         let word = addr & !3;
@@ -379,13 +382,13 @@ impl Machine {
                 d.bpu[((a - BPU - 8) / 4) as usize] = if d.fpb_v2 { value } else { value & 0xDFFF_FFFD };
                 d.rearm();
             }
-            DWT if core == Core::CortexM7 => {
+            DWT if core.v7() => {
                 let counting = value & CYCCNTENA != 0;
                 d.cyccnt = d.cyccnt(cycles);
                 d.cyccnt_since = counting.then_some(cycles);
                 d.dwt_ctrl = value & CYCCNTENA;
             }
-            a if a == DWT + 4 && core == Core::CortexM7 => {
+            a if a == DWT + 4 && core.v7() => {
                 d.cyccnt = value;
                 d.cyccnt_since = d.cyccnt_since.map(|_| cycles);
             }
@@ -457,7 +460,7 @@ impl Machine {
     /// The reset half of vector catch, and S_RESET_ST. Debug state itself
     /// is on the debug reset domain and survives a system reset.
     pub(crate) fn debug_reset(&mut self) {
-        self.debug.fpb_v2 = self.core == Core::CortexM7;
+        self.debug.fpb_v2 = self.core.v7();
         self.debug.reset_seen = true;
         self.debug.lockup = false;
         self.debug.halted = false;

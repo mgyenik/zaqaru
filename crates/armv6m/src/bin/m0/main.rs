@@ -30,8 +30,10 @@ use armv6m::{Event, Machine, Outcome};
 pub(crate) const PS_PER_MS: u64 = 1_000_000_000;
 
 pub(crate) fn usage() -> ExitCode {
-    eprintln!("usage: zaqaru-m0 <final.bin> [--part stm32g031|stm32g070|stm32h753|…] [--core m0+|m7] [--ms N] [--quiet] [--udp PORT:TEXT] [--ping]");
-    eprintln!("                 [--nor FILE] [--keys USART:MS:HEX,…] [--frames DIR] [--every N] [--peek ADDR:LEN,…]");
+    eprintln!("usage: zaqaru-m0 <final.bin | firmware.elf> [--part stm32g031|stm32g070|stm32h753|pebble|…] [--core m0+|m7|m33] [--ms N] [--quiet]");
+    eprintln!("                 [--udp PORT:TEXT] [--ping] [--nor FILE] [--keys USART:MS:HEX,…] [--frames DIR] [--every N] [--peek ADDR:LEN,…]");
+    eprintln!("                 [--install MS:APP.pbw] [--zone MS:MINUTES:NAME]");
+    eprintln!("                 [--extflash FILE] [--wall SECONDS] [--press MS:BUTTON:HELD_MS,…] [--touch MS:X:Y:HELD_MS,…] [--qemu MS:PROTOCOL:HEX,…]");
     eprintln!("       zaqaru-m0 serve <final.bin> [--part NAME] [--gdb ADDR] [--listen ADDR] [--archive ZIP] [--board FILE]");
     eprintln!("       zaqaru-m0 door [--listen ADDR] [--probe ADDR] [--archive ZIP] [--humility PATH]");
     eprintln!("       zaqaru-m0 repack <in.zip> <out.zip> [--stored]");
@@ -120,6 +122,12 @@ fn main() -> ExitCode {
     let mut frames_dir = None;
     let mut every: u64 = 35;
     let mut peeks: Vec<(u32, usize)> = Vec::new();
+    let mut extflash = None;
+    // 2026-12-25 10:10:00 UTC, a time a watch face is worth looking at.
+    let mut wall_clock: u64 = 1_798_193_400;
+    let mut installs: Vec<(u64, String)> = Vec::new();
+    let mut zones: Vec<(u64, i16, String)> = Vec::new();
+    let mut pokes: Vec<(u64, Poke)> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--part" => match args.next().and_then(|v| armv6m::part::Part::named(&v)) {
@@ -131,6 +139,7 @@ fn main() -> ExitCode {
             "--core" => match args.next().as_deref() {
                 Some("m0+" | "m0plus") => core = Some(armv6m::state::Core::CortexM0Plus),
                 Some("m7") => core = Some(armv6m::state::Core::CortexM7),
+                Some("m33") => core = Some(armv6m::state::Core::CortexM33),
                 _ => return usage(),
             },
             "--ms" => match args.next().and_then(|v| v.parse().ok()) {
@@ -177,6 +186,49 @@ fn main() -> ExitCode {
                     None => return usage(),
                 }
             }
+            // The Pebble machine's external flash: its file system, with
+            // the system's resources in it.
+            "--extflash" => match args.next() {
+                Some(path) => extflash = Some(path),
+                None => return usage(),
+            },
+            // What time the Pebble machine's clock says at power-on, in
+            // seconds since 1970.
+            "--wall" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(seconds) => wall_clock = seconds,
+                None => return usage(),
+            },
+            // A button of the Pebble machine's pressed at a simulated time
+            // and held for a while: `5000:select:100`.
+            "--press" => match args.next().and_then(|v| parse_presses(&v)) {
+                Some(more) => pokes.extend(more),
+                None => return usage(),
+            },
+            // A finger on its touchscreen, likewise: `5000:130:130:100`.
+            "--touch" => match args.next().and_then(|v| parse_touches(&v)) {
+                Some(more) => pokes.extend(more),
+                None => return usage(),
+            },
+            // What the watch is told about the world: `5000:5:5001`, the
+            // battery (protocol 5) at 80% and charging.
+            "--qemu" => match args.next().and_then(|v| parse_frames(&v)) {
+                Some(more) => pokes.extend(more),
+                None => return usage(),
+            },
+            // A phone for the Pebble machine: an app it installs at a
+            // simulated time, `8000:app.pbw`, and the time zone it sets,
+            // `6000:-300:America/New_York`.
+            "--install" => match args.next().as_deref().and_then(|v| v.split_once(':')).and_then(|(at, path)| Some((at.parse().ok()?, path.to_string()))) {
+                Some(install) => installs.push(install),
+                None => return usage(),
+            },
+            "--zone" => match args.next().and_then(|v| {
+                let mut parts = v.splitn(3, ':');
+                Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.to_string()))
+            }) {
+                Some(zone) => zones.push(zone),
+                None => return usage(),
+            },
             "--every" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(n) if n > 0 => every = n,
                 _ => return usage(),
@@ -193,7 +245,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let machine = Machine::new(part, &bytes).and_then(|mut m| match core {
+    let machine = Machine::from_image(part, &bytes).and_then(|mut m| match core {
         Some(core) if core != m.core => m.set_core(core).map(|()| m),
         _ => Ok(m),
     });
@@ -214,9 +266,27 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if let Some(path) = &extflash {
+        let loaded = std::fs::read(path).map_err(|e| format!("{path}: {e}")).and_then(|contents| machine.load_external_flash(&contents));
+        if let Err(e) = loaded {
+            eprintln!("zaqaru-m0: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    machine.set_wall_clock(wall_clock);
+    let pebble = part.family == armv6m::part::Family::Pebble;
+    let mut lines: [Vec<u8>; 4] = Default::default();
+    pokes.sort_by_key(|(at, _)| *at);
+    let mut pokes = pokes.into_iter().peekable();
+    let mut light = machine.backlight().map(|level| level > 0);
     keys.sort_by_key(|&(_, at, _)| at);
     let mut keys = keys.into_iter().peekable();
     let mut shown_frames = 0;
+    let mut phone = armv6m::phone::Phone::default();
+    let mut phone_said = 0;
+    installs.sort();
+    zones.sort();
+    let (mut installs, mut zones) = (installs.into_iter().peekable(), zones.into_iter().peekable());
 
     let end = ms * PS_PER_MS;
     let started = Instant::now();
@@ -227,11 +297,38 @@ fn main() -> ExitCode {
     let mut resets = 0;
     let outcome = loop {
         // In slices, so events print as they happen rather than at the end.
-        let outcome = machine.run_until(end.min(machine.time + 10 * PS_PER_MS), u64::MAX);
+        // Shorter ones while the phone is at work: each frame of its
+        // waits for the watch's acknowledgment of the last.
+        let slice = if phone.busy() { PS_PER_MS / 4 } else { 10 * PS_PER_MS };
+        let outcome = machine.run_until(end.min(machine.time + slice), u64::MAX);
         let mut replies = Vec::new();
         for event in &machine.events[shown..] {
             if let Event::Fault { .. } = event {
                 faults += 1;
+            }
+            // The Pebble machine's UARTs a line at a time: its console's
+            // as text, and the protocol's frames in hex.
+            if let (true, Event::Serial { time, byte }) = (pebble, event) {
+                let line = &mut lines[usize::from(byte.port) % 4];
+                let console = usize::from(byte.port) == armv6m::pebble::CONSOLE_UART;
+                // The console's frames are the phone's; the rest is text.
+                if console {
+                    phone.hear(byte.byte, *time, line);
+                } else {
+                    line.push(byte.byte);
+                }
+                if if console { byte.byte == b'\n' } else { line.ends_with(&[0xBE, 0xEF]) } {
+                    if !quiet {
+                        let text = if console {
+                            String::from_utf8_lossy(line).trim_end().to_string()
+                        } else {
+                            line.iter().map(|b| format!("{b:02x}")).collect()
+                        };
+                        println!("{:>10.3} ms  UART{} {text}", ms_at(*time), byte.port);
+                    }
+                    line.clear();
+                }
+                continue;
             }
             if !quiet {
                 println!("{}", describe(event));
@@ -245,17 +342,55 @@ fn main() -> ExitCode {
             }
         }
         shown = machine.events.len();
+        while let Some((_, path)) = installs.next_if(|(at, _)| machine.time >= *at * PS_PER_MS) {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|pbw| armv6m::phone::App::from_pbw(&pbw, &armv6m::phone::ROUND_2_PLATFORMS)) {
+                Ok(app) => phone.install(app, machine.time),
+                Err(e) => println!("{:>10.3} ms  phone: {path}: {e}", ms_at(machine.time)),
+            }
+        }
+        while let Some((_, minutes, name)) = zones.next_if(|(at, ..)| machine.time >= *at * PS_PER_MS) {
+            let utc = machine.wall_clock().unwrap_or(wall_clock);
+            phone.set_time(utc, minutes, &name, machine.time);
+        }
+        if pebble {
+            phone.tick(machine.time);
+            for byte in phone.say() {
+                machine.receive(armv6m::pebble::CONSOLE_UART, byte);
+            }
+            if phone.outcomes_ever != phone_said {
+                phone_said = phone.outcomes_ever;
+                println!("{:>10.3} ms  {}", ms_at(machine.time), phone.status().trim_end().replace('\n', "\n               "));
+            }
+        }
         while let Some((port, _, bytes)) = keys.next_if(|&(_, at, _)| machine.time >= at * PS_PER_MS) {
             for byte in bytes {
                 machine.receive(port - 1, byte);
             }
+        }
+        while let Some((_, poke)) = pokes.next_if(|(at, _)| machine.time >= *at * PS_PER_MS) {
+            match poke {
+                Poke::Button(pin, down) => machine.drive(0, pin, down.then_some(true)),
+                Poke::Touch(at) => {
+                    machine.touch(at);
+                }
+                Poke::Frame(bytes) => {
+                    for byte in bytes {
+                        machine.receive(armv6m::pebble::PROTOCOL_UART, byte);
+                    }
+                }
+            }
+        }
+        // The light as it comes on and as it has gone out, not its fading.
+        if machine.backlight().map(|level| level > 0) != light {
+            light = machine.backlight().map(|level| level > 0);
+            println!("{:>10.3} ms  backlight {}", ms_at(machine.time), if light == Some(true) { "on" } else { "off" });
         }
         let frames = machine.frames_shown();
         if frames != shown_frames {
             shown_frames = frames;
             if let Some(dir) = frames_dir.as_ref().filter(|_| frames % every == 0) {
                 if let Some((screen, _)) = machine.screen() {
-                    let path = format!("{dir}/frame-{frames:06}.ppm");
+                    let path = format!("{dir}/frame-{frames:06}-{:06}ms.ppm", machine.time / PS_PER_MS);
                     if let Err(e) = std::fs::write(&path, ppm(&screen)) {
                         eprintln!("zaqaru-m0: {path}: {e}");
                     }
@@ -366,6 +501,55 @@ fn parse_keys(text: &str) -> Option<Vec<(usize, u64, Vec<u8>)>> {
             Some((port, at, bytes))
         })
         .collect()
+}
+
+/// Something done to the Pebble machine from outside: a button pressed or
+/// let go, a finger put on the touchscreen or lifted.
+#[derive(Clone)]
+enum Poke {
+    Button(u8, bool),
+    Touch(Option<(u16, u16)>),
+    /// A frame of the emulator's serial protocol, onto its UART.
+    Frame(Vec<u8>),
+}
+
+/// `MS:PROTOCOL:HEX`, comma-separated: frames of the emulator's serial
+/// protocol, each a protocol's number and its payload.
+fn parse_frames(text: &str) -> Option<Vec<(u64, Poke)>> {
+    let mut pokes = Vec::new();
+    for item in text.split(',') {
+        let mut fields = item.splitn(3, ':');
+        let at: u64 = fields.next()?.parse().ok()?;
+        let protocol: u16 = fields.next()?.parse().ok()?;
+        let hex = fields.next().unwrap_or("");
+        let payload: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+        pokes.push((at, Poke::Frame(armv6m::pebble::protocol::frame(protocol, &payload))));
+    }
+    Some(pokes)
+}
+
+/// `MS:BUTTON:HELD_MS`, comma-separated: a press, and its release.
+fn parse_presses(text: &str) -> Option<Vec<(u64, Poke)>> {
+    let mut pokes = Vec::new();
+    for item in text.split(',') {
+        let mut fields = item.splitn(3, ':');
+        let at: u64 = fields.next()?.parse().ok()?;
+        let pin = armv6m::pebble::BUTTONS.iter().position(|&name| Some(name) == fields.clone().next())? as u8;
+        let held: u64 = fields.nth(1)?.parse().ok()?;
+        pokes.extend([(at, Poke::Button(pin, true)), (at + held, Poke::Button(pin, false))]);
+    }
+    Some(pokes)
+}
+
+/// `MS:X:Y:HELD_MS`, comma-separated: a touch, and its lifting.
+fn parse_touches(text: &str) -> Option<Vec<(u64, Poke)>> {
+    let mut pokes = Vec::new();
+    for item in text.split(',') {
+        let fields: Vec<u64> = item.split(':').map(|f| f.parse().ok()).collect::<Option<_>>()?;
+        let &[at, x, y, held] = fields.as_slice() else { return None };
+        pokes.extend([(at, Poke::Touch(Some((x as u16, y as u16)))), (at + held, Poke::Touch(None))]);
+    }
+    Some(pokes)
 }
 
 /// A screen as a binary PPM.

@@ -281,7 +281,16 @@ impl Machine {
             self.cpu.watch.reads.set(0);
             self.cpu.watch.written = 0;
         }
-        let result = self.dispatch(first, second, wide);
+        let mut result = self.dispatch(first, second, wide);
+        if self.cpu.overflowed {
+            // The stack pointer was refused a value below its limit: the
+            // instruction faults where it stands (B3.21).
+            self.cpu.overflowed = false;
+            if result.is_ok() {
+                self.cpu.pc = pc;
+                result = Err(Fault::StackOverflow);
+            }
+        }
         if self.provenance.is_some() {
             self.settle_provenance(pc);
         }
@@ -825,6 +834,11 @@ impl Machine {
             0..=3 => self.cpu.set_apsr(value),
             8 if privileged => self.cpu.msp = value & !3,
             9 if privileged => self.cpu.psp = value & !3,
+            // MSPLIM and PSPLIM, eight-byte aligned (B3.21). Writing a
+            // stack pointer or its limit this way checks nothing: the next
+            // instruction to move the pointer does.
+            10 if privileged && self.core.v8() => self.cpu.msplim = value & !7,
+            11 if privileged && self.core.v8() => self.cpu.psplim = value & !7,
             16 if privileged => {
                 self.cpu.primask = value & 1 != 0;
                 self.update_priority();
@@ -875,6 +889,8 @@ impl Machine {
             }
             8 if privileged => self.cpu.msp,
             9 if privileged => self.cpu.psp,
+            10 if privileged && self.core.v8() => self.cpu.msplim,
+            11 if privileged && self.core.v8() => self.cpu.psplim,
             16 => self.cpu.primask as u32,
             17 | 18 if v7 => self.cpu.basepri as u32,
             19 if v7 => self.cpu.faultmask as u32,

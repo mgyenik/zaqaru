@@ -90,6 +90,23 @@ impl Timing {
                     posted: true,
                 }
             }
+            // An emulated machine has no wait states: an instruction is a
+            // cycle, and its exceptions cost what a Cortex-M33's do.
+            Family::Pebble => Timing {
+                access: 0,
+                apb: [0; 4],
+                ahb: 0,
+                flash_data: 0,
+                flash_fetch: 0,
+                sram: 0,
+                qspi: 0,
+                branch: 0,
+                bl: 0,
+                entry: 2 * 12,
+                exit: 2 * 10,
+                family: Some(family),
+                posted: true,
+            },
             Family::G0 => {
                 let latency = u64::from(acr & 7);
                 let (prefetch, icache) = (acr >> 8 & 1 != 0, acr >> 9 & 1 != 0);

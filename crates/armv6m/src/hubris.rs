@@ -16,6 +16,11 @@
 //! bytes below the task's lowest RAM section, the task's own `stacksize`
 //! in `app.toml` or the app's. Tasks are indexed in the order `app.toml`
 //! lists them, which is the kernel's task table's order.
+//!
+//! A firmware that is not Hubris is one ELF and no archive — Pebble OS's
+//! is — and is read as far as it goes: one owner, `firmware`, where the
+//! kernel would be, its sections and symbols the whole image's, and no
+//! tasks, since what its tasks are its ELF does not say.
 
 use crate::zip;
 
@@ -72,17 +77,24 @@ pub struct Place<'a> {
 }
 
 impl Image {
-    /// Reads a Hubris archive.
+    /// The owner a firmware of one ELF is read as.
+    pub const FIRMWARE: &'static str = "firmware";
+
+    /// Reads a Hubris archive, or a firmware's one ELF.
     pub fn read(archive: &[u8]) -> Result<Image, String> {
+        if crate::elf::is_elf(archive) {
+            let kernel = Owner::from_elf(Image::FIRMWARE, None, archive, None, true)?;
+            return Ok(Image { name: Image::FIRMWARE.to_string(), kernel, tasks: Vec::new() });
+        }
         let text = |name: &str| zip::entry(archive, name).map(|b| String::from_utf8_lossy(&b).into_owned());
         let app_toml = text("app.toml").ok_or("no app.toml: not a Hubris archive")?;
         let config = AppToml::parse(&app_toml);
         let kernel_elf = zip::entry(archive, "elf/kernel").ok_or("no elf/kernel")?;
-        let kernel = Owner::from_elf("kernel", None, &kernel_elf, config.kernel_stack)?;
+        let kernel = Owner::from_elf("kernel", None, &kernel_elf, config.kernel_stack, false)?;
         let mut tasks = Vec::new();
         for (index, (name, stacksize)) in config.tasks.iter().enumerate() {
             let Some(elf) = zip::entry(archive, &format!("elf/task/{name}")) else { continue };
-            tasks.push(Owner::from_elf(name, Some(index), &elf, Some(stacksize.unwrap_or(config.stacksize)))?);
+            tasks.push(Owner::from_elf(name, Some(index), &elf, Some(stacksize.unwrap_or(config.stacksize)), false)?);
         }
         Ok(Image { name: config.name, kernel, tasks })
     }
@@ -100,9 +112,12 @@ impl Image {
 }
 
 impl Owner {
-    fn from_elf(name: &str, index: Option<usize>, elf: &[u8], stacksize: Option<u32>) -> Result<Owner, String> {
+    /// `from_zero` says address zero is somewhere: a firmware whose flash
+    /// begins there has its vectors and its first code at it, where a
+    /// Hubris build has nothing.
+    fn from_elf(name: &str, index: Option<usize>, elf: &[u8], stacksize: Option<u32>, from_zero: bool) -> Result<Owner, String> {
         let elf = Elf::parse(elf).ok_or_else(|| format!("elf/{name}: not an ELF32 this reads"))?;
-        let mut sections: Vec<Section> = elf.sections.iter().filter(|s| s.alloc && s.addr != 0 && s.size != 0).map(|s| Section {
+        let mut sections: Vec<Section> = elf.sections.iter().filter(|s| s.alloc && (from_zero || s.addr != 0) && s.size != 0).map(|s| Section {
             name: s.name.clone(),
             base: s.addr,
             size: s.size,
@@ -113,7 +128,7 @@ impl Owner {
         let mut symbols: Vec<Symbol> = elf
             .symbols
             .iter()
-            .filter(|s| (s.kind == STT_FUNC || s.kind == STT_OBJECT) && s.size != 0 && s.value != 0)
+            .filter(|s| (s.kind == STT_FUNC || s.kind == STT_OBJECT) && s.size != 0 && (from_zero || s.value != 0))
             .map(|s| Symbol {
                 name: demangle(&s.name),
                 // A Thumb function's address has its low bit set.
@@ -434,6 +449,64 @@ impl Elf {
 
 #[cfg(test)]
 mod tests {
+    use super::{Image, Owner};
+
+    /// An ELF with `.text` at `text` and one function in it, `name`, at
+    /// `at`, `size` bytes long: a header, the section's bytes, a symbol
+    /// table and its strings, and the section headers.
+    fn elf_with(text: u32, name: &str, at: u32, size: u32) -> Vec<u8> {
+        let mut file = vec![0u8; 0x34];
+        file[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        let code = (file.len() as u32, 64u32);
+        file.resize(file.len() + 64, 0);
+        // Symbol 0 is nobody; then the function, STT_FUNC, its Thumb bit set.
+        let mut symtab = vec![0u8; 16];
+        for word in [1u32, at | 1, size, 2] {
+            symtab.extend(word.to_le_bytes());
+        }
+        let symbols = (file.len() as u32, symtab.len() as u32);
+        file.extend(symtab);
+        let strtab = [b"\0", name.as_bytes(), b"\0"].concat();
+        let strings = (file.len() as u32, strtab.len() as u32);
+        file.extend(strtab);
+        let shstrtab = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
+        let section_names = (file.len() as u32, shstrtab.len() as u32);
+        file.extend(shstrtab);
+        let shoff = file.len() as u32;
+        // name, type, flags, addr, offset, size, link — and three unread.
+        for header in [
+            [0, 0, 0, 0, 0, 0, 0],
+            [1, 1, 2 | 4, text, code.0, code.1, 0],
+            [7, 2, 0, 0, symbols.0, symbols.1, 3],
+            [15, 3, 0, 0, strings.0, strings.1, 0],
+            [23, 3, 0, 0, section_names.0, section_names.1, 0],
+        ] {
+            for word in header.into_iter().chain([0, 0, 0]) {
+                file.extend(word.to_le_bytes());
+            }
+        }
+        file[0x20..0x24].copy_from_slice(&shoff.to_le_bytes());
+        file[0x2E..0x30].copy_from_slice(&40u16.to_le_bytes());
+        file[0x30..0x32].copy_from_slice(&5u16.to_le_bytes());
+        file[0x32..0x34].copy_from_slice(&4u16.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn a_firmware_of_one_elf_is_one_owner_whose_memory_may_begin_at_zero() {
+        let image = Image::read(&elf_with(0, "main", 0x10, 0x20)).unwrap();
+        assert_eq!((image.kernel.name.as_str(), image.tasks.len()), (Image::FIRMWARE, 0));
+        let place = image.whatis(0x14).unwrap();
+        assert_eq!((place.part.as_str(), place.symbol.map(|(s, offset)| (s.name.as_str(), offset))), (".text", Some(("main", 4))));
+        assert_eq!(image.whatis(0x04).unwrap().symbol, None);
+        assert!(image.whatis(0x40).is_none());
+        assert_eq!(image.owner(Image::FIRMWARE), Some(&image.kernel));
+        // An archive's ELF has nothing at zero: what claims to be is not
+        // somewhere, as before.
+        let owner = Owner::from_elf("kernel", None, &elf_with(0, "main", 0x10, 0x20), None, false).unwrap();
+        assert!(owner.sections.is_empty());
+    }
+
     use super::AppToml;
 
     #[test]

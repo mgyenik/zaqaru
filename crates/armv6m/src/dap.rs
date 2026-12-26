@@ -70,7 +70,7 @@ const H7_APS: &[Ap] = &[
 
 fn aps(m: &Machine) -> &'static [Ap] {
     match m.part.family {
-        crate::part::Family::G0 => G0_APS,
+        crate::part::Family::G0 | crate::part::Family::Pebble => G0_APS,
         crate::part::Family::H7 => H7_APS,
     }
 }

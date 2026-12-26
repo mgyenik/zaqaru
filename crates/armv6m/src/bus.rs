@@ -35,6 +35,7 @@
 use crate::flash_h7;
 use crate::gpio::Edge;
 use crate::part::{Family, Part};
+use crate::pebble::{self, Pebble};
 use crate::scs::Scs;
 use crate::stm32g0::Stm32g0;
 use crate::stm32h7::Stm32h7;
@@ -107,15 +108,30 @@ impl Ram {
         Ram { base, bytes: vec![0; size], marks: vec![Mark::default(); words] }
     }
 
+    /// A RAM that keeps no marks: megabytes of it, where four times as
+    /// much again to say who wrote each word is more than the answer is
+    /// worth.
+    pub fn unmarked(base: u32, size: usize) -> Ram {
+        Ram { base, bytes: vec![0; size], marks: Vec::new() }
+    }
+
+    /// A RAM that keeps marks for its first `marked` bytes and none past
+    /// them: a region megabytes long of which software uses the start, as
+    /// a panel's framebuffer is.
+    pub fn marked_to(base: u32, size: usize, marked: usize) -> Ram {
+        Ram { base, bytes: vec![0; size], marks: vec![Mark::default(); marked.min(size).div_ceil(4)] }
+    }
+
     /// The `len` bytes at `offset` written at `stamp` by `writer`.
     fn mark(&mut self, offset: usize, len: usize, stamp: u64, writer: u32) {
         if len == 0 {
             return;
         }
         for word in offset / 4..=(offset + len - 1) / 4 {
-            let before = self.marks[word];
-            let run = if before.stamp != 0 && before.writer == writer { before.run.saturating_add(u32::try_from(stamp - before.stamp).unwrap_or(u32::MAX)) } else { 0 };
-            self.marks[word] = Mark { stamp, writer, run };
+            // Past the marks, or with none, a write leaves none.
+            let Some(mark) = self.marks.get_mut(word) else { return };
+            let run = if mark.stamp != 0 && mark.writer == writer { mark.run.saturating_add(u32::try_from(stamp - mark.stamp).unwrap_or(u32::MAX)) } else { 0 };
+            *mark = Mark { stamp, writer, run };
         }
     }
 }
@@ -187,11 +203,15 @@ impl Watch {
 pub enum Soc {
     G0(Box<Stm32g0>),
     H7(Box<Stm32h7>),
+    /// Not a chip: the Pebble emulator machine's devices.
+    Pebble(Box<Pebble>),
 }
 
 #[derive(Clone, Debug)]
 pub struct Bus {
     pub flash: Vec<u8>,
+    /// Where flash is: `FLASH_BASE` on an STM32.
+    pub flash_base: u32,
     /// Whether flash answers at zero too, as a G0 booting from it has it.
     flash_alias: bool,
     /// System memory holds ST's bootloader, the unique ID and the option
@@ -233,6 +253,8 @@ enum Region {
     Ram(usize),
     /// The NOR flash the QUADSPI maps, while it does.
     Nor,
+    /// The Pebble machine's external flash, mapped.
+    ExtFlash,
 }
 
 impl Bus {
@@ -251,6 +273,7 @@ impl Bus {
                 soc.dev_id = part.dev_id;
                 Bus {
                     flash,
+                    flash_base: FLASH_BASE,
                     flash_alias: true,
                     system,
                     system_base: 0x1FFF_0000,
@@ -273,6 +296,7 @@ impl Bus {
                 let ram = |base: u32, kib: usize| Ram::new(base, kib * 1024);
                 Bus {
                     flash,
+                    flash_base: FLASH_BASE,
                     flash_alias: false,
                     system,
                     system_base: 0x1FF0_0000,
@@ -294,6 +318,29 @@ impl Bus {
                     stamped: 0,
                 }
             }
+            // Flash at zero, and no system memory. The SRAM says who wrote
+            // each of its words, and so does the part of the framebuffer
+            // a panel shows; the PSRAM, sixteen megabytes, does not.
+            Family::Pebble => Bus {
+                flash,
+                flash_base: 0,
+                flash_alias: false,
+                system: Vec::new(),
+                system_base: 0,
+                rams: vec![
+                    Ram::new(SRAM_BASE, part.sram),
+                    Ram::unmarked(pebble::PSRAM_BASE, pebble::PSRAM_SIZE),
+                    Ram::marked_to(pebble::FRAMEBUFFER_BASE, pebble::FRAMEBUFFER_SIZE, pebble::FRAMEBUFFER_MARKED),
+                ],
+                scs: Scs::default(),
+                soc: Soc::Pebble(Box::default()),
+                now: 0,
+                writer: 0,
+                caller: 0,
+                watch: None,
+                stamp: 1,
+                stamped: 0,
+            },
         })
     }
 
@@ -309,7 +356,7 @@ impl Bus {
     /// if it is not RAM or was never written.
     pub fn last_write(&self, addr: u32) -> Option<Mark> {
         let (i, offset) = self.ram_at(addr)?;
-        let mark = self.rams[i].marks[offset / 4];
+        let mark = *self.rams[i].marks.get(offset / 4)?;
         (mark.stamp != 0).then_some(mark)
     }
 
@@ -338,7 +385,7 @@ impl Bus {
     pub fn written_in(&self, since: u64, cell: u32, base: u32, length: u32) -> Option<Vec<(u32, u64)>> {
         let (i, offset) = self.ram_at(base)?;
         let marks = &self.rams[i].marks;
-        let from = offset / 4;
+        let from = (offset / 4).min(marks.len());
         let to = (offset as u64 + length as u64).div_ceil(4).min(marks.len() as u64) as usize;
         Some(Self::cells(&marks[from..to.max(from)], cell).filter(|&(_, last)| last >= since && last != 0).collect())
     }
@@ -371,7 +418,7 @@ impl Bus {
             addr.checked_sub(base).filter(|&o| (o as usize) < size).map(|o| o as usize)
         };
         let flash = self.flash.len();
-        if let Some(offset) = within(FLASH_BASE, flash) {
+        if let Some(offset) = within(self.flash_base, flash) {
             return Some(Target::Memory { region: Region::Flash, offset });
         }
         for (i, ram) in self.rams.iter().enumerate() {
@@ -382,6 +429,11 @@ impl Bus {
         if let Soc::H7(soc) = &self.soc {
             if let Some(offset) = within(crate::quadspi::WINDOW, soc.quadspi.mapped()) {
                 return Some(Target::Memory { region: Region::Nor, offset });
+            }
+        }
+        if let Soc::Pebble(soc) = &self.soc {
+            if let Some(offset) = within(pebble::EXTFLASH_BASE, soc.extflash.len()) {
+                return Some(Target::Memory { region: Region::ExtFlash, offset });
             }
         }
         if let Some(offset) = within(0, flash).filter(|_| self.flash_alias) {
@@ -406,7 +458,11 @@ impl Bus {
             Region::Ram(i) => &self.rams[i].bytes,
             Region::Nor => match &self.soc {
                 Soc::H7(soc) => soc.quadspi.nor.as_ref().map_or(&[], |nor| nor.contents()),
-                Soc::G0(_) => &[],
+                _ => &[],
+            },
+            Region::ExtFlash => match &self.soc {
+                Soc::Pebble(soc) => &soc.extflash,
+                _ => &[],
             },
         }
     }
@@ -447,7 +503,7 @@ impl Bus {
     /// An instruction fetch: a halfword read, with the common case — code
     /// in flash at its own address — taken before the general decode.
     pub fn fetch(&mut self, addr: u32) -> Option<u32> {
-        let offset = addr.wrapping_sub(FLASH_BASE) as usize;
+        let offset = addr.wrapping_sub(self.flash_base) as usize;
         if offset < self.flash.len() - 1 {
             return Some(u16::from_le_bytes([self.flash[offset], self.flash[offset + 1]]) as u32);
         }
@@ -479,6 +535,24 @@ impl Bus {
             }
             // System memory is ST's; the NOR, mapped, is read-only.
             Target::Memory { region: Region::System | Region::Nor, .. } => Err(Unmapped),
+            // The Pebble machine's external flash is programmed by storing
+            // to where it is mapped.
+            // A debugger's store is not the flash's doing: it puts what it
+            // was given there, as Pebble OS's own emulator has its.
+            Target::Memory { region: Region::ExtFlash, offset } => {
+                if let Soc::Pebble(soc) = &mut self.soc {
+                    if self.writer == BY_PROBE {
+                        for (i, byte) in value.to_le_bytes().into_iter().take(size as usize).enumerate() {
+                            if let Some(cell) = soc.extflash.get_mut(offset + i) {
+                                *cell = byte;
+                            }
+                        }
+                    } else {
+                        soc.program(offset, size, value);
+                    }
+                }
+                Ok(())
+            }
             Target::Memory { region: Region::Ram(i), offset } => {
                 let bytes = value.to_le_bytes();
                 let (stamp, writer) = (self.stamp(), self.writer);
@@ -631,6 +705,8 @@ impl Bus {
         match &mut self.soc {
             Soc::G0(soc) => soc.reset(),
             Soc::H7(soc) => soc.reset(&mut self.flash, self.now),
+            // Its watchdog's doing, or software's asking.
+            Soc::Pebble(soc) => soc.reset(if soc.watchdog_reset { pebble::RESET_WATCHDOG } else { pebble::RESET_SOFTWARE }),
         }
     }
 }
@@ -640,6 +716,7 @@ impl Soc {
         match self {
             Soc::G0(_) => Stm32g0::contains(addr),
             Soc::H7(_) => Stm32h7::contains(addr),
+            Soc::Pebble(_) => Pebble::contains(addr),
         }
     }
 
@@ -650,6 +727,7 @@ impl Soc {
         match self {
             Soc::G0(_) => crate::stm32g0::USARTS.iter().any(|&(base, _)| addr == base + 0x24),
             Soc::H7(_) => Stm32h7::impure(addr),
+            Soc::Pebble(_) => Pebble::impure(addr),
         }
     }
 
@@ -658,6 +736,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.clocks(),
             Soc::H7(soc) => soc.clocks,
+            Soc::Pebble(_) => crate::clock::Clocks::reset(pebble::CORE_HZ),
         }
     }
 
@@ -666,6 +745,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.read(addr, now),
             Soc::H7(soc) => soc.read(addr, size, now),
+            Soc::Pebble(soc) => soc.read(addr, now),
         }
     }
 
@@ -673,6 +753,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.peek(addr, now),
             Soc::H7(soc) => soc.peek(addr, now),
+            Soc::Pebble(soc) => soc.peek(addr, now),
         }
     }
 
@@ -680,6 +761,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.write(addr, value, now, flash),
             Soc::H7(soc) => soc.write(addr, value, size, now, flash),
+            Soc::Pebble(soc) => soc.write(addr, value, now),
         }
     }
 
@@ -688,6 +770,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.due(),
             Soc::H7(soc) => soc.due(),
+            Soc::Pebble(soc) => soc.due(),
         }
     }
 
@@ -696,7 +779,13 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.advance(now),
             Soc::H7(soc) => soc.advance(now),
+            Soc::Pebble(soc) => soc.advance(now),
         }
+    }
+
+    /// Whether the chip itself wants a system reset: a watchdog run out.
+    pub fn wants_reset(&self) -> bool {
+        matches!(self, Soc::Pebble(soc) if soc.watchdog_reset)
     }
 
     /// A store into main flash, which the flash interface programs or
@@ -709,6 +798,9 @@ impl Soc {
                 soc.flash_interface.advance(now);
                 soc.flash_interface.store(flash, offset % (2 * flash_h7::BANK), size, value)
             }
+            // The firmware's flash is the emulator's to load, and nothing
+            // of the machine's programs it.
+            Soc::Pebble(_) => {}
         }
     }
 
@@ -717,6 +809,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.interrupts(),
             Soc::H7(soc) => soc.interrupts(),
+            Soc::Pebble(soc) => soc.interrupts(),
         }
     }
 
@@ -726,6 +819,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.receive(port, byte, now),
             Soc::H7(soc) => soc.receive(port, byte, now),
+            Soc::Pebble(soc) => soc.receive(port, byte, now),
         }
     }
 
@@ -734,6 +828,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => soc.drive(port, pin, level, now),
             Soc::H7(soc) => soc.drive(port, pin, level, now),
+            Soc::Pebble(soc) => soc.drive(port, pin, level, now),
         }
     }
 
@@ -743,6 +838,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => (&mut soc.edges, &mut soc.serial),
             Soc::H7(soc) => (&mut soc.edges, &mut soc.serial),
+            Soc::Pebble(soc) => (&mut soc.edges, &mut soc.serial),
         }
     }
 
@@ -751,13 +847,14 @@ impl Soc {
         match self {
             Soc::G0(soc) => !soc.edges.is_empty() || !soc.serial.is_empty(),
             Soc::H7(soc) => !soc.edges.is_empty() || !soc.serial.is_empty() || !soc.eth.outgoing.is_empty(),
+            Soc::Pebble(soc) => !soc.serial.is_empty(),
         }
     }
 
     /// The frames the Ethernet controller put on the wire, if there is one.
     pub fn frames(&mut self) -> Option<&mut Vec<Vec<u8>>> {
         match self {
-            Soc::G0(_) => None,
+            Soc::G0(_) | Soc::Pebble(_) => None,
             Soc::H7(soc) => Some(&mut soc.eth.outgoing),
         }
     }
@@ -768,6 +865,7 @@ impl Soc {
         match self {
             Soc::G0(soc) => &soc.unmodelled,
             Soc::H7(soc) => &soc.unmodelled,
+            Soc::Pebble(soc) => &soc.unmodelled,
         }
     }
 }

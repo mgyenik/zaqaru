@@ -521,7 +521,10 @@ impl Machine {
             if n == 15 || t == 13 || t == 15 {
                 return Err(undefined);
             }
-            if op2 == 0b00 {
+            // STLB, STLH and STL have no status: an exclusive's would be
+            // where theirs says there is none.
+            let releases = op1 == 0b01 && bits(hw2, 7, 6) == 0b10;
+            if op2 == 0b00 && !releases {
                 let status = if op1 == 0b00 { t2 } else { hw2 & 0xF };
                 if status == 13 || status == 15 || status == t || status == n {
                     return Err(undefined);
@@ -547,13 +550,58 @@ impl Machine {
                 if t2 != 0b1111 {
                     return Err(undefined);
                 }
-                let size = match bits(hw2, 7, 4) {
+                let op3 = bits(hw2, 7, 4);
+                let size = match op3 {
                     0b0100 => 1,
                     0b0101 => 2,
+                    // ARMv8-M's releasing stores: STLB, STLH and STL, and
+                    // the exclusive STLEXB, STLEXH and STLEX. With one
+                    // processor and every access complete before the next
+                    // instruction, releasing orders nothing more.
+                    0b1000 | 0b1100 if self.core.v8() => 1,
+                    0b1001 | 0b1101 if self.core.v8() => 2,
+                    0b1010 | 0b1110 if self.core.v8() => 4,
                     _ => return Err(undefined),
                 };
-                let d = hw2 & 0xF;
-                self.store_exclusive(d, t, self.r(n), size)?;
+                if op3 & 0b1100 == 0b1000 {
+                    if hw2 & 0xF != 0b1111 {
+                        return Err(undefined);
+                    }
+                    let addr = self.r(n);
+                    if addr & (size - 1) != 0 {
+                        return Err(Fault::Unaligned { addr });
+                    }
+                    self.store(addr, size, self.r(t))?;
+                } else {
+                    let d = hw2 & 0xF;
+                    if op3 >= 0b1000 && (d == 13 || d == 15 || d == t || d == n) {
+                        return Err(undefined);
+                    }
+                    self.store_exclusive(d, t, self.r(n), size)?;
+                }
+            }
+            // ARMv8-M's acquiring loads: LDAB, LDAH and LDA, and the
+            // exclusive LDAEXB, LDAEXH and LDAEX.
+            (0b01, 0b01) if self.core.v8() && bits(hw2, 7, 4) >= 0b1000 => {
+                let op3 = bits(hw2, 7, 4);
+                let size = match op3 & 0b0011 {
+                    0b00 => 1,
+                    0b01 => 2,
+                    0b10 => 4,
+                    _ => return Err(undefined),
+                };
+                if t2 != 0b1111 || hw2 & 0xF != 0b1111 {
+                    return Err(undefined);
+                }
+                let addr = self.r(n);
+                let value = if op3 & 0b0100 != 0 {
+                    self.load_exclusive(addr, size)?
+                } else if addr & (size - 1) != 0 {
+                    return Err(Fault::Unaligned { addr });
+                } else {
+                    self.load(addr, size)?
+                };
+                self.put(t, value);
             }
             (0b01, 0b01) => match bits(hw2, 7, 4) {
                 0b0000 | 0b0001 if t != 0b1111 || t2 != 0 => return Err(undefined),

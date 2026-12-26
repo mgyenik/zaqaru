@@ -17,6 +17,11 @@
 //! zaqaru's kernel runs, from `/proc/board`; `help` lists what to try;
 //! `exit` ends the session. There is no shell behind it: these are the
 //! things a bench with a probe on it is for, and nothing else runs.
+//!
+//! With `--watch` the board is a watch — the Pebble machine — and the
+//! session is with it rather than with Humility: its buttons, its
+//! touchscreen, and the world its firmware is told about over the
+//! emulator's serial protocol (see `armv6m::pebble::protocol`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -31,9 +36,14 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let mut probe = "127.0.0.1:3333".to_string();
     let mut humility = "humility".to_string();
     let mut archive = None;
+    let mut watch = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
+            "--watch" => {
+                watch = true;
+                continue;
+            }
             "--listen" => &mut listen,
             "--probe" => &mut probe,
             "--humility" => &mut humility,
@@ -52,9 +62,15 @@ pub fn main(args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    println!("zaqaru-m0: a humility session on {listen}, against the probe {probe}");
     let status = || std::fs::read_to_string("/proc/board").ok();
-    accept_requests(listener, Arc::new(FrontDoor::new(humility, archive, probe, Box::new(status))));
+    let mut door = FrontDoor::new(humility, archive, probe.clone(), Box::new(status));
+    door.watch = watch;
+    if watch {
+        println!("zaqaru-m0: a session with the watch on {listen}");
+    } else {
+        println!("zaqaru-m0: a humility session on {listen}, against the probe {probe}");
+    }
+    accept_requests(listener, Arc::new(door));
     ExitCode::SUCCESS
 }
 
@@ -70,6 +86,8 @@ pub(crate) struct FrontDoor {
     one_at_a_time: Mutex<()>,
     /// The board's state, for `board`; `None` if there is none to ask.
     status: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// Whether the board is a watch, and the session with it.
+    pub(crate) watch: bool,
 }
 
 impl FrontDoor {
@@ -79,7 +97,7 @@ impl FrontDoor {
         probe: String,
         status: Box<dyn Fn() -> Option<String> + Send + Sync>,
     ) -> FrontDoor {
-        FrontDoor { humility, archive: Mutex::new(archive), probe, one_at_a_time: Mutex::new(()), status }
+        FrontDoor { humility, archive: Mutex::new(archive), probe, one_at_a_time: Mutex::new(()), status, watch: false }
     }
 }
 
@@ -141,6 +159,63 @@ const HELP: &str = "\
     exit                    end the session
 ";
 
+const WATCH_BANNER: &str = "\
+A Pebble Round 2, as Pebble OS's own emulator board has it: a Cortex-M33
+running the watch's firmware, emulated in zaqaru's kernel.
+Click its screen and use the arrow keys, or touch it; here, try `press
+select`, `notify`, or `pbl help` for its firmware's own console; `help`
+for more.
+";
+
+const WATCH_HELP: &str = "\
+    press NAME [MS]         press a button — back, up, select or down — and
+                            let it go after MS milliseconds (100 if not
+                            said; 700 is a long press)
+    button NAME down|up     hold a button, or let it go: what the page's
+                            screen sends as you type at it — left is back,
+                            right is select
+    tap X Y                 touch a pixel and lift: opens a menu's row
+    swipe X1 Y1 X2 Y2       drag a finger: up and down scroll, right is back
+    touch X Y, touch up     put a finger down or move it, and lift it; the
+                            watchface itself takes no touch, as on the
+                            watch, so open the launcher first
+    shake                   a tap on the watch itself, as a flick of the
+                            wrist is: wakes the backlight
+    battery PCT [charging]  what the battery says it holds, and whether the
+                            charger is on
+    phone on|off            whether a phone is connected: the launcher's
+                            Settings row shows it
+    hours 12|24             the clock's style, where the time is written
+    notify                  a notification, as a phone sends one
+    alarm                   an alarm, ringing
+    zone MINUTES [NAME]     have the watch's phone set its clock and its
+                            time zone: so many minutes east of UTC, and
+                            its name — `zone -300 America/New_York` —
+                            by which the firmware knows its daylight
+                            saving. The page does, to your own
+    apps                    the apps there are to install: the image's,
+                            and any uploaded
+    install NAME            have the watch's phone install an app — a
+                            .pbw `apps` lists, or one you uploaded (drop
+                            it on this terminal) — and the watch start it
+    pbl COMMAND             a line for the firmware's own console, and what
+                            it says: `pbl help`, `pbl pebble version`,
+                            `pbl pebble app list`
+    qemu PROTOCOL HEX       any other frame of the emulator's serial
+                            protocol: its number, and its payload — steps
+                            (12), a timeline peek (10)
+    clock                   the board's simulated time, and its speed
+    speed X                 run simulated time at X times real time — 0.1,
+                            1, 10 — or `speed max`
+    pause, resume           stop the watch's time, and let it go
+    advance D               move a paused watch on by D — 10ms, 2s — or
+                            `advance next`, to whatever is due next
+    board                   the board itself: state, time, faults
+    exit                    end the session
+";
+
+const WATCH_TITLE: &[u8] = b"\x1b]0;Pebble Round 2 \xe2\x80\x94 Pebble OS on its emulator board\x07";
+
 const PROMPT: &[u8] = b"$ ";
 
 /// What the session is, as a terminal's title: OSC 0, the escape a program
@@ -163,8 +238,8 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
     // session nobody types into costs one parked thread.
     let mut lines = BufReader::new(stream.try_clone()?);
     let mut out = stream;
-    out.write_all(TITLE)?;
-    out.write_all(BANNER.as_bytes())?;
+    out.write_all(if door.watch { WATCH_TITLE } else { TITLE })?;
+    out.write_all(if door.watch { WATCH_BANNER } else { BANNER }.as_bytes())?;
     out.write_all(PROMPT)?;
     let mut line = String::new();
     loop {
@@ -176,7 +251,21 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
         match words.first().map(String::as_str) {
             None => {}
             Some("exit" | "quit" | "logout") => break,
-            Some("help") => out.write_all(HELP.as_bytes())?,
+            Some("help") => out.write_all(if door.watch { WATCH_HELP } else { HELP }.as_bytes())?,
+            // A watch's buttons and screen, held and let go as the page
+            // sends them: quiet, as typing is.
+            Some(verb @ ("button" | "touch" | "qemu")) if words.len() > 1 => {
+                if let Err(why) = tell(&format!("{verb} {}", words[1..].join(" "))) {
+                    out.write_all(format!("{why}\n").as_bytes())?;
+                }
+            }
+            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install")) if door.watch => {
+                let said = match watch_command(verb, &words[1..]) {
+                    Ok(said) => said,
+                    Err(why) => why,
+                };
+                out.write_all(format!("{said}\n").as_bytes())?;
+            }
             Some("board") => match (door.status)() {
                 Some(status) => out.write_all(status.as_bytes())?,
                 None => out.write_all(b"no board answered\n")?,
@@ -188,6 +277,11 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                     let mut bytes = vec![0u8; size];
                     lines.read_exact(&mut bytes)?;
                     out.write_all(upload(name, &bytes).as_bytes())?;
+                    // An app dropped on a watch's bench is for the watch.
+                    if door.watch && name.ends_with(".pbw") {
+                        let said = install(name).unwrap_or_else(|why| why);
+                        out.write_all(format!("{said}\n").as_bytes())?;
+                    }
                 }
                 _ => out.write_all(format!("upload NAME SIZE, then SIZE bytes; at most {} MiB\n", UPLOAD_LIMIT >> 20).as_bytes())?,
             },
@@ -235,6 +329,234 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
         out.write_all(PROMPT)?;
     }
     out.shutdown(Shutdown::Both)
+}
+
+/// A line for the board, through `/dev/board`. What it refuses it says why
+/// on the console; here, only that it did.
+fn tell(line: &str) -> Result<(), String> {
+    std::fs::write("/dev/board", format!("{line}\n")).map_err(|_| format!("the board would not `{line}`; is it a watch?"))
+}
+
+/// What a watch is told about the world, as a line for the board: a frame
+/// of the emulator's serial protocol, its payload in hex.
+fn frame_for(verb: &str, args: &[String]) -> Result<String, String> {
+    use armv6m::pebble::protocol::*;
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let on = |what: &str| match args.first().map(String::as_str) {
+        Some("on") => Ok(1u8),
+        Some("off") => Ok(0),
+        _ => Err(format!("{verb} on|off: {what}")),
+    };
+    let number = |n: usize, most: u32, usage: &str| {
+        args.get(n).and_then(|text| text.parse::<u32>().ok()).filter(|&value| value <= most).ok_or_else(|| usage.to_string())
+    };
+    let (protocol, payload) = match verb {
+        // A tap on the Z axis, toward the wearer.
+        "shake" => (TAP, vec![2, 1]),
+        "battery" => {
+            let percent = number(0, 100, "battery PCT [charging]: 0 to 100")?;
+            (BATTERY, vec![percent as u8, u8::from(args.get(1).is_some_and(|word| word == "charging"))])
+        }
+        "phone" => (BLUETOOTH, vec![on("whether a phone is connected")?]),
+        "hours" => match args.first().map(String::as_str) {
+            Some("24") => (TIME_FORMAT, vec![1]),
+            Some("12") => (TIME_FORMAT, vec![0]),
+            _ => return Err("hours 12|24: the clock's style".into()),
+        },
+        _ => return Err(format!("{verb}: not something a watch is told")),
+    };
+    Ok(format!("qemu {protocol} {}", hex(&payload)))
+}
+
+/// One of a watch's commands that is more than a line for the board: what
+/// it did, or why it could not.
+fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
+    let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let pixel = |n: usize| args.get(n).and_then(|text| text.parse::<i32>().ok());
+    match verb {
+        "press" => {
+            let name = args.first().ok_or("press NAME [MS]: back, up, select or down")?;
+            let ms = match args.get(1) {
+                Some(ms) => ms.parse::<u64>().ok().filter(|&ms| ms <= 10_000).ok_or("press NAME [MS]: at most 10000 milliseconds")?,
+                None => 100,
+            };
+            tell(&format!("button {name} down"))?;
+            wait(ms);
+            tell(&format!("button {name} up"))?;
+            Ok(format!("pressed {name} for {ms} ms"))
+        }
+        "tap" => {
+            let (Some(x), Some(y)) = (pixel(0), pixel(1)) else { return Err("tap X Y: a pixel of the screen".into()) };
+            tell(&format!("touch {x} {y}"))?;
+            wait(80);
+            tell("touch up")?;
+            Ok(format!("tapped ({x}, {y})"))
+        }
+        "swipe" => {
+            let (Some(x1), Some(y1), Some(x2), Some(y2)) = (pixel(0), pixel(1), pixel(2), pixel(3)) else {
+                return Err("swipe X1 Y1 X2 Y2: from one pixel to another".into());
+            };
+            const STEPS: i32 = 12;
+            for step in 0..=STEPS {
+                tell(&format!("touch {} {}", x1 + (x2 - x1) * step / STEPS, y1 + (y2 - y1) * step / STEPS))?;
+                wait(16);
+            }
+            tell("touch up")?;
+            Ok(format!("swiped from ({x1}, {y1}) to ({x2}, {y2})"))
+        }
+        // The firmware starts out believing a phone is there while showing
+        // none, and only acts on a change: so it is told there is none
+        // first, which it shows already.
+        "phone" if args.first().is_some_and(|word| word == "on") => {
+            tell(&frame_for(verb, &["off".to_string()])?)?;
+            tell(&frame_for(verb, args)?)?;
+            Ok("told the watch: phone on".to_string())
+        }
+        "notify" => typed("pebble notif test").map(|said| said + "\na notification, as a phone sends one: swipe it up and down, and back dismisses it"),
+        "alarm" => typed("pebble alarm").map(|said| said + "\nan alarm, ringing: up snoozes it, and down dismisses it"),
+        "pbl" if args.is_empty() => Err("pbl COMMAND: a line for the firmware's own console; `pbl help` lists its commands".into()),
+        "pbl" => typed(&args.join(" ")),
+        "zone" => {
+            let minutes = args.first().and_then(|text| text.parse::<i64>().ok()).filter(|minutes| minutes.abs() <= 16 * 60);
+            let minutes = minutes.ok_or("zone MINUTES [NAME]: how far east of UTC the watch is, from -960 to 960, and the zone's name: `zone -300 America/New_York`")?;
+            let name = args.get(1).map_or("", String::as_str);
+            if args.len() > 2 || name.len() > 63 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)) {
+                return Err(format!("zone: `{}` is not a time zone's name, as `America/New_York` is", args[1..].join(" ")));
+            }
+            phone(&format!("phone zone {minutes} {name}"))
+        }
+        "apps" => Ok(apps()),
+        "install" => match args {
+            [name] => install(name),
+            _ => Err("install NAME: an app `apps` lists, or one uploaded".into()),
+        },
+        _ => {
+            tell(&frame_for(verb, args)?)?;
+            Ok(format!("told the watch: {verb} {}", args.join(" ")).trim_end().to_string())
+        }
+    }
+}
+
+/// The lines a watch's firmware has finished on its console, as the
+/// board's status numbers them: `console #12 pbl> help`.
+fn console_lines(status: &str) -> Vec<(u64, &str)> {
+    status
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("console #")?;
+            let (number, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some((number.parse().ok()?, text))
+        })
+        .collect()
+}
+
+fn console_now() -> Result<String, String> {
+    std::fs::read_to_string("/proc/board").map_err(|_| "no board answered".to_string())
+}
+
+/// Types a line at the firmware's console and answers what the console
+/// said for it: the line as the firmware echoed it, what its command
+/// printed, and whatever the firmware logged meanwhile. It waits for the
+/// console to fall quiet, and for no more than three seconds.
+fn typed(line: &str) -> Result<String, String> {
+    let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let last = |status: &str| console_lines(status).last().map_or(0, |&(number, _)| number);
+    let before = last(&console_now()?);
+    let hex: String = line.bytes().chain([b'\r']).map(|byte| format!("{byte:02x}")).collect();
+    tell(&format!("uart {} {hex}", armv6m::pebble::CONSOLE_UART))?;
+    let (mut seen, mut quiet) = (before, 0);
+    for _ in 0..60 {
+        wait(50);
+        let now = last(&console_now()?);
+        quiet = if now == seen { quiet + 1 } else { 0 };
+        seen = now;
+        if seen > before && quiet >= 4 {
+            break;
+        }
+    }
+    let status = console_now()?;
+    let said: String = console_lines(&status).iter().filter(|&&(number, _)| number > before).map(|&(_, text)| format!("{text}\n")).collect();
+    if said.is_empty() {
+        return Err("the watch's console said nothing: is the watch running, and up?".into());
+    }
+    Ok(said.trim_end().to_string())
+}
+
+/// What has come of what the watch's phone was asked, as the board's
+/// status numbers it: `phone #3 installed Bench: …`.
+fn phone_outcomes(status: &str) -> Vec<(u64, &str)> {
+    status
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("phone #")?;
+            let (number, text) = rest.split_once(' ')?;
+            Some((number.parse().ok()?, text))
+        })
+        .collect()
+}
+
+/// Asks something of the watch's phone — a line for the board — and
+/// answers what came of it. The phone waits for the firmware to be up, and
+/// an app is a few hundred frames, each acknowledged: so for two minutes.
+fn phone(line: &str) -> Result<String, String> {
+    let last = |status: &str| phone_outcomes(status).last().map_or(0, |&(number, _)| number);
+    let before = last(&console_now()?);
+    tell(line)?;
+    for _ in 0..1200 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let status = console_now()?;
+        if let Some(&(_, outcome)) = phone_outcomes(&status).iter().find(|&&(number, _)| number > before) {
+            return if outcome.starts_with("could not") { Err(format!("the phone {outcome}")) } else { Ok(format!("the phone {outcome}")) };
+        }
+    }
+    Err("the watch's phone has not finished: `board` says how far it has got".into())
+}
+
+/// Where the image's own apps are.
+const APPS: &str = "/apps";
+
+/// The apps there are to install, by the names `install` takes.
+fn apps() -> String {
+    let mut out = String::new();
+    for (directory, whose) in [(APPS, "the image's"), (UPLOADS, "uploaded")] {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".pbw"))
+            .collect();
+        names.sort();
+        for name in names {
+            let app = std::fs::read(format!("{directory}/{name}")).map_err(|e| e.to_string()).and_then(|pbw| armv6m::phone::App::from_pbw(&pbw, &armv6m::phone::ROUND_2_PLATFORMS));
+            let what = match app {
+                Ok(app) => format!("{}, {} bytes", app.name, app.size()),
+                Err(why) => why,
+            };
+            out += &format!("{:<20} {whose}: {what}\n", name.trim_end_matches(".pbw"));
+        }
+    }
+    if out.is_empty() {
+        return "no apps: drop a .pbw on this terminal".into();
+    }
+    out.trim_end().to_string()
+}
+
+/// Has the watch's phone install an app, by name: an uploaded one's, or
+/// one of the image's, with `.pbw` or without.
+fn install(name: &str) -> Result<String, String> {
+    if name.contains('/') || name.starts_with('.') {
+        return Err(format!("install: `{name}` is not an app's name; `apps` lists them"));
+    }
+    let path = [UPLOADS, APPS]
+        .iter()
+        .flat_map(|directory| [format!("{directory}/{name}"), format!("{directory}/{name}.pbw")])
+        .find(|path| std::path::Path::new(path).is_file())
+        .ok_or_else(|| format!("install: no app `{name}`; `apps` lists them"))?;
+    // Read here first, for what is wrong with it said plainly.
+    let pbw = std::fs::read(&path).map_err(|e| format!("install: {path}: {e}"))?;
+    armv6m::phone::App::from_pbw(&pbw, &armv6m::phone::ROUND_2_PLATFORMS).map_err(|why| format!("install: {name}: {why}"))?;
+    phone(&format!("phone install {path}"))
 }
 
 impl FrontDoor {
@@ -294,6 +616,7 @@ fn upload(name: &str, bytes: &[u8]) -> String {
     let repacked = armv6m::zip::has_bzip2(bytes).then(|| armv6m::zip::repack(bytes, armv6m::zip::Packing::Stored)).flatten();
     let bytes = repacked.as_deref().unwrap_or(bytes);
     match std::fs::create_dir_all(UPLOADS).and_then(|()| std::fs::write(&path, bytes)) {
+        Ok(()) if name.ends_with(".pbw") => format!("uploaded {name}, {} bytes — `install {name}` puts it on the watch\n", bytes.len()),
         Ok(()) => format!("uploaded {name}, {} bytes — `flash {name}` puts it on the board\n", bytes.len()),
         Err(e) => format!("upload: {path}: {e}\n"),
     }
@@ -519,7 +842,7 @@ fn split(line: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::split;
+    use super::{console_lines, frame_for, split};
 
     #[test]
     fn an_archive_says_its_board_in_app_toml() {
@@ -534,6 +857,22 @@ mod tests {
     fn an_archive_says_its_part_in_flash_ron() {
         assert_eq!(super::part_of("(\n    chip: Some(\"STM32G070RBTx\"),\n)\n"), Some("STM32G070RBTx"));
         assert_eq!(super::part_of("(chip: None)"), None);
+    }
+
+    #[test]
+    fn what_a_watch_is_told_is_a_frame_s_protocol_and_payload() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(frame_for("battery", &args(&["80", "charging"])).unwrap(), "qemu 5 5001");
+        assert_eq!(frame_for("battery", &args(&["15"])).unwrap(), "qemu 5 0f00");
+        assert!(frame_for("battery", &args(&["101"])).is_err());
+        assert_eq!(frame_for("shake", &[]).unwrap(), "qemu 2 0201");
+        assert_eq!(frame_for("phone", &args(&["off"])).unwrap(), "qemu 3 00");
+        assert_eq!(frame_for("hours", &args(&["24"])).unwrap(), "qemu 9 01");
+        assert!(frame_for("phone", &args(&["maybe"])).is_err());
+        // A heart rate has no command: this watch has no monitor.
+        assert!(frame_for("heartrate", &args(&["72"])).is_err());
+        let status = "faults      0\nconsole #9 pbl> help\nconsole #10 Commands:\nconsole #11   fs  File system\nconsole #12 \n";
+        assert_eq!(console_lines(status), [(9, "pbl> help"), (10, "Commands:"), (11, "  fs  File system"), (12, "")]);
     }
 
     #[test]
