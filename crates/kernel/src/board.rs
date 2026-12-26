@@ -945,7 +945,10 @@ impl Board {
             let outcome = self.machine.run_until(until.min(self.machine.time + PHONE_SLICE), u64::MAX);
             self.collect();
             self.phone_turn();
-            if self.machine.time >= until || !matches!(outcome, Outcome::Budget | Outcome::Asleep) {
+            // Held at an instant short of `until` (`System::hold_board`),
+            // the machine runs no further however often it is asked.
+            let ended = self.machine.time >= until || self.machine.at_horizon();
+            if ended || !matches!(outcome, Outcome::Budget | Outcome::Asleep) {
                 return outcome;
             }
         }
@@ -3052,6 +3055,23 @@ mod tests {
             assert!(nucleo.command(line).is_err(), "{line}");
         }
         assert!(nucleo.json().contains(r#""watch":null"#));
+    }
+
+    #[test]
+    fn a_watch_held_at_an_instant_stops_there_while_its_phone_is_busy() {
+        let mut board = watch();
+        // `b .`, for ever, from a vector table at the start of its flash.
+        let flash = board.machine.bus.flash_base;
+        let image: Vec<u8> = [0x2000_2000, flash + 9, 0xE7FE_E7FE].into_iter().flat_map(u32::to_le_bytes).collect();
+        board.machine = Machine::new(armv6m::part::PEBBLE, &image).unwrap();
+        board.command("phone zone -300 America/New_York").unwrap();
+        assert!(board.watch.phone.busy());
+        let held = board.machine.time + 3 * PHONE_SLICE / 2;
+        board.machine.horizon = armv6m::Horizon { instructions: u64::MAX, time: held };
+        board.run_to(board.machine.time + 10 * PHONE_SLICE);
+        assert!(board.machine.at_horizon());
+        assert!(board.machine.time < held + PHONE_SLICE, "{} ps past {held}", board.machine.time - held);
+        assert!(board.watch.phone.busy(), "its phone was busy throughout");
     }
 
     #[test]
