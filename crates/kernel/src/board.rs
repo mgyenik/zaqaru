@@ -288,11 +288,49 @@ pub struct Board {
     /// The USART a keyboard is wired to, as `keys` types on it (0 for
     /// USART1).
     pub keyboard: Option<usize>,
+    /// What a watch on the bench has that a Nucleo does not: see [`Watch`].
+    pub watch: Watch,
 }
+
+/// A watch's own state, for a board that is one — the Pebble machine: the
+/// time it was told at power-on, what of it is being touched, and what its
+/// firmware has said on the protocol UART.
+#[derive(Debug, Default)]
+pub struct Watch {
+    /// What the watch's clock said at the board's time zero, in seconds
+    /// since 1970: what a part put on the bench later is told too.
+    pub wall: u64,
+    /// The buttons held, a bit each, as [`armv6m::pebble::BUTTONS`] orders
+    /// them.
+    pub held: u8,
+    /// Where a finger is on the screen, if one is.
+    pub touching: Option<(u16, u16)>,
+    /// Whether the firmware has the vibration motor on, by what it last
+    /// said.
+    pub vibrating: bool,
+    /// How many times it has turned it on.
+    pub buzzes: u64,
+    /// How many lines its firmware has finished on its console, so each
+    /// can be told from the last by its number.
+    pub console_lines: u64,
+    deframer: armv6m::pebble::protocol::Deframer,
+    /// The phone the watch is paired with, as far as it can tell: the
+    /// far end of Pebble Protocol on its console, which sets its time and
+    /// its time zone and installs apps.
+    pub phone: armv6m::phone::Phone,
+}
+
+/// How long the machine runs at a time while the phone has work: each of
+/// its frames waits for the watch to acknowledge the last, and a step of
+/// the board's own would be a frame.
+const PHONE_SLICE: u64 = 250_000_000;
 
 /// How many trace records the board keeps, and serves at a time.
 const TRACE_KEPT: usize = 500_000;
 const TRACE_SERVED: usize = 5_000;
+
+/// How many lines of a watch's console the board's status shows.
+const CONSOLE_SHOWN: usize = 48;
 
 /// How many of what the host heard the board keeps.
 const HEARD_KEPT: usize = 16;
@@ -329,6 +367,9 @@ pub struct Configuration {
     pub nor: Option<String>,
     /// The USART a keyboard is wired to, sending scan codes: 0 for USART1.
     pub keyboard: Option<usize>,
+    /// A file to put on the Pebble machine's external flash: its file
+    /// system, with the system's resources in it.
+    pub extflash: Option<String>,
 }
 
 /// A user LED on the board: which pin, and which level lights it.
@@ -396,7 +437,7 @@ fn parse_pin(text: &str) -> Option<(u8, u8)> {
     Some((port, pin))
 }
 
-const MODELLED: &str = "the modelled parts are stm32g030, stm32g031, stm32g070, stm32h743 and stm32h753";
+const MODELLED: &str = "the modelled parts are stm32g030, stm32g031, stm32g070, stm32h743, stm32h753 and pebble";
 
 /// How much of what the USARTs sent the board keeps: the tail, for the
 /// page's serial panel.
@@ -407,7 +448,7 @@ pub fn parse(text: &str) -> Result<Configuration, String> {
     let (mut chip, mut image, mut probe, mut led, mut archive) = (None, None, None, None, None);
     let mut wiring = Vec::new();
     let mut name = String::new();
-    let (mut nor, mut keyboard) = (None, None);
+    let (mut nor, mut keyboard, mut extflash) = (None, None, None);
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -430,6 +471,7 @@ pub fn parse(text: &str) -> Result<Configuration, String> {
                 wiring.push(line);
             }
             "nor" => nor = Some(value.to_string()),
+            "extflash" => extflash = Some(value.to_string()),
             "keyboard" => keyboard = Some(parse_usart(value).ok_or_else(|| format!("keyboard `{value}`: expected a USART, `USART3`"))?),
             _ => return Err(format!("unknown key `{key}`")),
         }
@@ -447,7 +489,14 @@ pub fn parse(text: &str) -> Result<Configuration, String> {
         name,
         nor,
         keyboard,
+        extflash,
     })
+}
+
+/// Bytes written in hex, spaces between them or not: `fe ed 00 05`.
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let hex: String = text.split_whitespace().collect();
+    (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect()
 }
 
 /// `USART3` or `UART7`: its number from 0.
@@ -498,6 +547,7 @@ fn core_name(core: armv6m::state::Core) -> &'static str {
     match core {
         armv6m::state::Core::CortexM0Plus => "Cortex-M0+",
         armv6m::state::Core::CortexM7 => "Cortex-M7",
+        armv6m::state::Core::CortexM33 => "Cortex-M33",
     }
 }
 
@@ -621,7 +671,20 @@ impl Board {
     ///   file wires — for a board other than the bench's own;
     /// - `keys 1c 9c` types on the keyboard the board file wires, if it
     ///   wires one: those bytes arrive on its USART, scan codes as an AT
-    ///   keyboard sends them.
+    ///   keyboard sends them;
+    /// - `button select down` and `up` hold and let go a watch's button —
+    ///   `back`, `up`, `select` or `down` — and `touch 130 130` puts a
+    ///   finger on its screen, or moves it, and `touch up` lifts it;
+    /// - `qemu 5 5001` sends a watch a frame of the emulator's serial
+    ///   protocol — protocol 5, the battery: 80%, on the charger — which is
+    ///   how it is told about the world its firmware only pretends to
+    ///   sense (see [`armv6m::pebble::protocol`]); and `uart 1 feed…` bytes
+    ///   as they are, to one of its UARTs;
+    /// - `phone zone -300 America/New_York` has the watch's phone set its
+    ///   clock, to the board's own time, and its time zone; and `phone
+    ///   install /uploads/app.pbw` has it install the app in that file of
+    ///   the container's — which the kernel reads, and hands to
+    ///   [`Board::install`].
     pub fn command(&mut self, line: &str) -> Result<(), String> {
         let (verb, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
         match verb {
@@ -643,6 +706,10 @@ impl Board {
                         }
                     }
                 }
+                // A watch put on the bench says the time the first one would.
+                let wall = self.machine.wall_clock().unwrap_or(self.watch.wall + self.machine.time / 1_000_000_000_000);
+                machine.set_wall_clock(wall);
+                self.watch = Watch { wall, ..Watch::default() };
                 self.machine = machine;
                 self.chip = part.name.to_string();
                 self.image = "(erased)".to_string();
@@ -738,12 +805,8 @@ impl Board {
             }
             "keys" => {
                 let port = self.keyboard.ok_or("the board has no keyboard")?;
-                let hex: String = rest.split_whitespace().collect();
-                let bytes = (0..hex.len())
-                    .step_by(2)
-                    .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
-                    .collect::<Option<Vec<u8>>>()
-                    .ok_or_else(|| format!("keys `{}`: expected scan codes in hex, `1c 9c`", rest.trim()))?;
+                let bytes =
+                    parse_hex(rest).ok_or_else(|| format!("keys `{}`: expected scan codes in hex, `1c 9c`", rest.trim()))?;
                 // A byte the USART is not ready for is lost, as a key typed
                 // at a board not listening is.
                 for byte in bytes {
@@ -751,9 +814,140 @@ impl Board {
                 }
                 Ok(())
             }
+            "button" => {
+                let (name, state) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
+                if !self.is_watch() {
+                    return Err("the board has no buttons of a watch's; `pin PC13 high` drives a pin".into());
+                }
+                let pin = armv6m::pebble::BUTTONS
+                    .iter()
+                    .position(|&button| button == name)
+                    .ok_or_else(|| format!("button `{name}`: a watch has {}", armv6m::pebble::BUTTONS.join(", ")))?;
+                let down = match state.trim() {
+                    "down" => true,
+                    "up" => false,
+                    other => return Err(format!("`{other}`: a button goes `down` or `up`")),
+                };
+                self.watch.held = self.watch.held & !(1 << pin) | u8::from(down) << pin;
+                self.machine.drive(0, pin as u8, down.then_some(true));
+                Ok(())
+            }
+            "touch" => {
+                let at = match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["up"] => None,
+                    [x, y] => match (x.parse(), y.parse()) {
+                        (Ok(x), Ok(y)) => Some((x, y)),
+                        _ => return Err(format!("touch `{}`: expected a pixel, `130 130`, or `up`", rest.trim())),
+                    },
+                    _ => return Err(format!("touch `{}`: expected a pixel, `130 130`, or `up`", rest.trim())),
+                };
+                if !self.machine.touch(at) {
+                    return Err(format!("the {} has no touchscreen", self.chip));
+                }
+                self.watch.touching = at;
+                Ok(())
+            }
+            "uart" => {
+                let (port, hex) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
+                let port: usize = port.parse().map_err(|_| format!("uart `{port}`: expected a UART's number, then bytes in hex"))?;
+                let bytes = parse_hex(hex).ok_or_else(|| format!("uart `{hex}`: expected bytes in hex, `fe ed`"))?;
+                if !self.is_watch() || port >= armv6m::pebble::UARTS.len() {
+                    return Err(format!("the {} has no UART{port} to be sent to this way", self.chip));
+                }
+                for byte in bytes {
+                    self.machine.receive(port, byte);
+                }
+                Ok(())
+            }
+            "qemu" => {
+                let (protocol, hex) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
+                let protocol: u16 =
+                    protocol.parse().map_err(|_| format!("qemu `{protocol}`: expected a protocol's number, then its payload in hex"))?;
+                let payload = parse_hex(hex)
+                    .filter(|payload| payload.len() <= armv6m::pebble::protocol::MAX_PAYLOAD)
+                    .ok_or_else(|| format!("qemu `{hex}`: expected a payload in hex, at most {} bytes", armv6m::pebble::protocol::MAX_PAYLOAD))?;
+                if !self.is_watch() {
+                    return Err(format!("the {} does not speak the emulator's serial protocol", self.chip));
+                }
+                for byte in armv6m::pebble::protocol::frame(protocol, &payload) {
+                    self.machine.receive(armv6m::pebble::PROTOCOL_UART, byte);
+                }
+                Ok(())
+            }
+            "phone" => {
+                if !self.is_watch() {
+                    return Err(format!("the {} has no phone", self.chip));
+                }
+                let now = self.machine.time;
+                match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    // The time is the board's own idea of it — what it was
+                    // told at power-on, and how long it has run — not the
+                    // watch's, which is what is being set.
+                    ["zone", minutes, name @ ..] if name.len() <= 1 => {
+                        let minutes: i16 = minutes
+                            .parse()
+                            .ok()
+                            .filter(|m| (-16 * 60..=16 * 60).contains(m))
+                            .ok_or_else(|| format!("phone zone `{minutes}`: expected minutes east of UTC, `-300`"))?;
+                        let utc = self.watch.wall + now / 1_000_000_000_000;
+                        // Unnamed, the zone is its offset and nothing more;
+                        // named as the firmware's own table has it, the
+                        // firmware keeps its daylight saving too.
+                        self.watch.phone.set_time(utc, minutes, name.first().copied().unwrap_or(""), now);
+                        Ok(())
+                    }
+                    _ => Err(format!("phone `{}`: expected `zone MINUTES [NAME]`, or `install PATH`", rest.trim())),
+                }
+            }
             "" => Ok(()),
-            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire` and `rewire`")),
+            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire`, `rewire`, and a watch `button NAME down|up`, `touch X Y`, `touch up`, `uart N HEX`, `qemu PROTOCOL HEX`, `phone zone MINUTES [NAME]` and `phone install PATH`")),
         }
+    }
+
+    /// Has the watch's phone install the app in a `.pbw`'s bytes, and the
+    /// watch start it. What comes of it is in the board's status.
+    pub fn install(&mut self, pbw: &[u8]) -> Result<(), String> {
+        if !self.is_watch() {
+            return Err(format!("the {} has no phone", self.chip));
+        }
+        let app = armv6m::phone::App::from_pbw(pbw, &armv6m::phone::ROUND_2_PLATFORMS)?;
+        let now = self.machine.time;
+        self.watch.phone.install(app, now);
+        Ok(())
+    }
+
+    /// The phone's turn: time has passed for it, and what it has to say
+    /// goes to the watch's console.
+    fn phone_turn(&mut self) {
+        if !self.is_watch() {
+            return;
+        }
+        let now = self.machine.time;
+        self.watch.phone.tick(now);
+        for byte in self.watch.phone.say() {
+            self.machine.receive(armv6m::pebble::CONSOLE_UART, byte);
+        }
+    }
+
+    /// Runs the machine to `until` — in pieces, while a watch's phone is
+    /// at work, with a turn of the phone's after each.
+    fn run_to(&mut self, until: u64) -> Outcome {
+        loop {
+            if !(self.is_watch() && self.watch.phone.busy()) {
+                return self.machine.run_until(until, u64::MAX);
+            }
+            let outcome = self.machine.run_until(until.min(self.machine.time + PHONE_SLICE), u64::MAX);
+            self.collect();
+            self.phone_turn();
+            if self.machine.time >= until || !matches!(outcome, Outcome::Budget | Outcome::Asleep) {
+                return outcome;
+            }
+        }
+    }
+
+    /// Whether the board is a watch: the Pebble machine.
+    pub fn is_watch(&self) -> bool {
+        matches!(self.machine.bus.soc, armv6m::bus::Soc::Pebble(_))
     }
 
     /// Frames onto the board's Ethernet, from the host.
@@ -829,7 +1023,7 @@ impl Board {
         let c = self.machine.bus.soc.clocks();
         let pclk: Vec<String> = match self.machine.bus.soc {
             armv6m::bus::Soc::H7(_) => c.pclk.iter().map(|&f| hz(f)).collect(),
-            armv6m::bus::Soc::G0(_) => vec![hz(c.pclk[0])],
+            armv6m::bus::Soc::G0(_) | armv6m::bus::Soc::Pebble(_) => vec![hz(c.pclk[0])],
         };
         format!("core {}, AHB {}, APB {}", hz(c.core), hz(c.hclk), pclk.join(" / "))
     }
@@ -868,7 +1062,7 @@ impl Board {
                 let behind = due.saturating_sub(self.machine.time);
                 let limit = MAX_BEHIND_NS * permille;
                 let step = STEP_NS * permille;
-                let outcome = self.machine.run_until(self.machine.time + behind.min(step), u64::MAX);
+                let outcome = self.run_to(self.machine.time + behind.min(step));
                 if behind > limit {
                     self.rebase(now);
                 }
@@ -888,6 +1082,7 @@ impl Board {
             self.rate = (now, self.machine.time);
         }
         self.collect();
+        self.phone_turn();
         self.after(outcome);
     }
 
@@ -921,6 +1116,7 @@ impl Board {
         if let Err(e) = self.machine.reset() {
             self.console.push(format!("board: reset failed: {e}"));
         }
+        self.watch.phone.reset();
     }
 
     /// Restarts the clock from where the board is: simulated time now
@@ -976,6 +1172,27 @@ impl Board {
                 }
                 // Kept for the serial panel rather than put on the console:
                 // a demo that prints a line a millisecond would drown it.
+                // A watch's UARTs are not all its console: one is the
+                // protocol its firmware speaks with the world around it,
+                // and one a radio's.
+                Event::Serial { time, byte } if self.is_watch() => {
+                    let port = usize::from(byte.port);
+                    if port == armv6m::pebble::PROTOCOL_UART {
+                        if let Some((protocol, payload)) = self.watch.deframer.feed(byte.byte) {
+                            self.said(time, protocol, &payload);
+                        }
+                    } else if port == armv6m::pebble::CONSOLE_UART {
+                        // The console's frames are the phone's; the rest is
+                        // the firmware's log and its shell.
+                        let mut text = Vec::new();
+                        self.watch.phone.hear(byte.byte, time, &mut text);
+                        self.watch.console_lines += text.iter().filter(|&&b| b == b'\n').count() as u64;
+                        self.serial.extend(text);
+                        if self.serial.len() > 2 * SERIAL_KEPT {
+                            self.serial.drain(..self.serial.len() - SERIAL_KEPT);
+                        }
+                    }
+                }
                 Event::Serial { byte, .. } => {
                     self.serial.push(byte.byte);
                     if self.serial.len() > 2 * SERIAL_KEPT {
@@ -1013,6 +1230,21 @@ impl Board {
                 }
             }
         }
+    }
+
+    /// A frame a watch's firmware sent on its protocol UART. The one it
+    /// sends unasked is its motor's, turned on or off.
+    fn said(&mut self, time: u64, protocol: u16, payload: &[u8]) {
+        if protocol != armv6m::pebble::protocol::VIBRATION {
+            return;
+        }
+        let on = payload.first().is_some_and(|&on| on != 0);
+        if on && !self.watch.vibrating {
+            self.watch.buzzes += 1;
+        }
+        self.watch.vibrating = on;
+        let at = self.ms(time);
+        self.console.push(format!("[board {at:>10.3} ms] the watch {} vibrating", if on { "is" } else { "stopped" }));
     }
 
     /// Queues bytes for the debugger.
@@ -1179,7 +1411,7 @@ impl Board {
             _ => String::new(),
         };
         format!(
-            r#"{{"name":{},"chip":{},"core":{},"image":{},"state":{},"speed":{},"paused":{},"ratio":{:.4},"skipped_ms":{:.3},"clocks":{{{}}},"mode":{},"privileged":{},"simulated_ms":{:.3},"time_ps":{},"instructions":{},"led":{},"led_pin":{},"leds":[{}],"faults":{},"probe":{},"debugger":{},"serial":{},"heard":[{}],"wired":[{}],"gpio":[{}],"parts":[{}],"trace_next":{},"display":{},"keyboard":{},"exceptions":{{{}}},"registers":{{{}}}}}"#,
+            r#"{{"name":{},"chip":{},"core":{},"image":{},"state":{},"speed":{},"paused":{},"ratio":{:.4},"skipped_ms":{:.3},"clocks":{{{}}},"mode":{},"privileged":{},"simulated_ms":{:.3},"time_ps":{},"instructions":{},"led":{},"led_pin":{},"leds":[{}],"faults":{},"probe":{},"debugger":{},"serial":{},"heard":[{}],"wired":[{}],"gpio":[{}],"parts":[{}],"trace_next":{},"display":{},"keyboard":{},"watch":{},"exceptions":{{{}}},"registers":{{{}}}}}"#,
             quoted(&self.name),
             quoted(&self.chip),
             quoted(core_name(m.core)),
@@ -1242,12 +1474,38 @@ impl Board {
                 .join(","),
             self.trace_next,
             m.screen().map_or("null".into(), |(screen, frames)| format!(
-                r#"{{"width":{},"height":{},"frames":{frames}}}"#,
-                screen.width, screen.height
+                r#"{{"width":{},"height":{},"round":{},"frames":{frames}}}"#,
+                screen.width,
+                screen.height,
+                m.screen_is_round()
             )),
             self.keyboard.map_or("null".into(), |port| quoted(&format!("USART{}", port + 1))),
+            if self.is_watch() { self.watch_json() } else { "null".into() },
             exceptions.join(","),
             registers.join(","),
+        )
+    }
+
+    /// A watch's own state: its buttons and which are held, where it is
+    /// touched, whether it is vibrating, and what time it says.
+    fn watch_json(&self) -> String {
+        use crate::system::server::quoted;
+        let buttons: Vec<String> = armv6m::pebble::BUTTONS
+            .iter()
+            .enumerate()
+            .map(|(n, name)| format!(r#"{{"name":{},"held":{}}}"#, quoted(name), self.watch.held >> n & 1 != 0))
+            .collect();
+        format!(
+            r#"{{"buttons":[{}],"touch":{},"vibrating":{},"buzzes":{},"light":{},"wall":{},"phone":{{"connected":{},"busy":{},"outcomes":{}}}}}"#,
+            buttons.join(","),
+            self.watch.touching.map_or("null".into(), |(x, y)| format!("[{x},{y}]")),
+            self.watch.vibrating,
+            self.watch.buzzes,
+            self.machine.backlight().unwrap_or(0),
+            self.machine.wall_clock().unwrap_or(0),
+            self.watch.phone.connected(),
+            self.watch.phone.busy(),
+            self.watch.phone.outcomes_ever,
         )
     }
 
@@ -1271,8 +1529,13 @@ impl Board {
             armv6m::ltdc::Pixels::Rgb(rgb) => ("rgb", String::new(), base64(rgb)),
         };
         format!(
-            r#"{{"frame":{frames},"width":{},"height":{},"format":"{format}","palette":"{palette}","pixels":"{pixels}"}}"#,
-            screen.width, screen.height
+            r#"{{"frame":{frames},"width":{},"height":{},"round":{},"watch":{},"buzzes":{},"light":{},"format":"{format}","palette":"{palette}","pixels":"{pixels}"}}"#,
+            screen.width,
+            screen.height,
+            self.machine.screen_is_round(),
+            self.is_watch(),
+            self.watch.buzzes,
+            self.machine.backlight().unwrap_or(0)
         )
     }
 
@@ -2252,6 +2515,26 @@ impl Board {
         format!(r#"{{"first":{first},"next":{next},"records":[{}]}}"#, out.join(","))
     }
 
+    /// The last lines a watch's firmware finished on its console, each
+    /// with its number: `console #12 pbl> help`, one space after it. A reader who remembers a
+    /// number can tell what was said since.
+    fn console_text(&self) -> String {
+        if !self.is_watch() {
+            return String::new();
+        }
+        let text = String::from_utf8_lossy(&self.serial);
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        // What follows the last newline is a line not finished yet.
+        lines.pop();
+        let first = lines.len().saturating_sub(CONSOLE_SHOWN);
+        let before = self.watch.console_lines.saturating_sub((lines.len() - first) as u64);
+        lines[first..]
+            .iter()
+            .enumerate()
+            .map(|(n, line)| format!("console #{} {}\n", before + 1 + n as u64, line.trim_end_matches('\r')))
+            .collect()
+    }
+
     /// The board's state, as the console's `board` command and the store
     /// show it.
     pub fn status(&self) -> String {
@@ -2293,6 +2576,8 @@ impl Board {
             .map(|(n, count)| format!("{} {count}", armv6m::scs::exception::name(n as u32)))
             .collect();
         let wired: String = m.wired().iter().map(|line| format!("wired       {line}\n")).collect();
+        let phone = if self.is_watch() { self.watch.phone.status() } else { String::new() };
+        let wired = wired + &phone + &self.console_text();
         format!(
             "board       {} (emulated {}), in the kernel\nimage       {}\nstate       {state}\ntime        {:.6} s simulated, {} instructions\nspeed       {}, managing {:.3}× the container's clock; {:.3} s of busy waits skipped\nclocks      {}\n{leds}\nfaults      {}\nexceptions  {}\n{wired}{network}",
             self.chip,
@@ -2397,13 +2682,30 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             }
         };
         let part = armv6m::part::Part::named(&configuration.chip).expect("parse checked the part");
-        let mut machine = match Machine::new(part, &firmware) {
+        // Flat, or an ELF executable, as a Pebble OS build for the emulator
+        // hands its firmware over.
+        let mut machine = match Machine::from_image(part, &firmware) {
             Ok(machine) => machine,
             Err(why) => {
                 self.board_says(&format!("board: {}: {why}", configuration.image));
                 return Slot::Absent;
             }
         };
+        drop(firmware);
+        if let Some(path) = &configuration.extflash {
+            let loaded = self
+                .read_file(path.as_bytes())
+                .map_err(|errno| format!("{errno:?}"))
+                .and_then(|contents| machine.load_external_flash(&contents));
+            if let Err(why) = loaded {
+                self.board_says(&format!("board: extflash {path}: {why}"));
+            }
+        }
+        // A watch is told the time once, as its battery going in would
+        // have it: the container's wall clock, read as any program's
+        // reading is, and so the same in a replay.
+        let wall = self.realtime().unwrap_or(0) / 1_000_000_000;
+        machine.set_wall_clock(wall);
         // Recording what crosses the pins and buses, for a probe to show.
         machine.trace().on = true;
         let mut nor = None;
@@ -2489,6 +2791,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             last_multicast: None,
             nor,
             keyboard: configuration.keyboard,
+            watch: Watch { wall, ..Watch::default() },
         }))
     }
 
@@ -2587,6 +2890,7 @@ mod tests {
                 name: String::new(),
                 nor: None,
                 keyboard: None,
+                extflash: None,
             }
         );
         let wired = parse("chip stm32h753\nimage /f.bin\ni2c I2C2 0x48 tmp117\nspi SPI3 PA15 rot PD0\n").unwrap();
@@ -2595,6 +2899,9 @@ mod tests {
         let doom = parse("chip stm32h753\nimage /f.bin\nnor /hubris/doom1.wad\nkeyboard USART3\n").unwrap();
         assert_eq!((doom.nor.as_deref(), doom.keyboard), (Some("/hubris/doom1.wad"), Some(2)));
         assert!(parse("image /f.bin\nkeyboard SPI1").is_err());
+        let watch = parse("chip pebble\nimage /pebble/firmware.elf\nextflash /pebble/flash.bin\n").unwrap();
+        assert_eq!((watch.chip.as_str(), watch.extflash.as_deref()), ("pebble", Some("/pebble/flash.bin")));
+        assert!(watch.leds.is_empty());
     }
 
     #[test]
@@ -2689,7 +2996,75 @@ mod tests {
             last_multicast: None,
             nor: None,
             keyboard: None,
+            watch: Watch::default(),
         }
+    }
+
+    /// A watch on the bench, its flash erased: what its commands need.
+    fn watch() -> Board {
+        let mut board = board_running(&[], &[]);
+        board.machine = Machine::new(armv6m::part::PEBBLE, &[]).unwrap();
+        board.chip = "pebble".into();
+        board
+    }
+
+    #[test]
+    fn a_watch_takes_buttons_touches_and_frames_and_a_nucleo_none_of_them() {
+        let mut board = watch();
+        board.command("button select down").unwrap();
+        board.command("button back down").unwrap();
+        board.command("button select up").unwrap();
+        assert_eq!(board.watch.held, 0b0001);
+        assert_eq!(board.machine.ports()[0].0, 0b0001, "the pin is what the firmware reads");
+        assert!(board.command("button menu down").is_err());
+        assert!(board.command("button back sideways").is_err());
+        board.command("touch 130 200").unwrap();
+        assert_eq!(board.watch.touching, Some((130, 200)));
+        board.command("touch up").unwrap();
+        assert_eq!(board.watch.touching, None);
+        assert!(board.command("touch here").is_err());
+        // The battery, at 80% and charging: a frame onto the protocol UART.
+        board.command("qemu 5 50 01").unwrap();
+        assert!(board.command("qemu battery 50").is_err());
+        assert!(board.command("uart 9 00").is_err());
+        let json = board.json();
+        assert!(json.contains(r#""watch":{"buttons":[{"name":"back","held":true},{"name":"up","held":false}"#), "{json}");
+
+        let mut nucleo = board_running(&[], &[]);
+        for line in ["button select down", "touch 1 1", "qemu 5 5001", "uart 1 00"] {
+            assert!(nucleo.command(line).is_err(), "{line}");
+        }
+        assert!(nucleo.json().contains(r#""watch":null"#));
+    }
+
+    #[test]
+    fn what_a_watch_says_on_its_protocol_uart_is_heard_and_its_console_kept() {
+        use armv6m::pebble::protocol::{BATTERY, VIBRATION, frame};
+        let mut board = watch();
+        let said = |board: &mut Board, port: usize, bytes: &[u8]| {
+            for &byte in bytes {
+                let byte = armv6m::usart::Byte { port: port as u8, byte };
+                board.machine.events.push(Event::Serial { time: 0, byte });
+            }
+            board.collect();
+        };
+        said(&mut board, armv6m::pebble::PROTOCOL_UART, &frame(VIBRATION, &[1]));
+        assert!(board.watch.vibrating);
+        said(&mut board, armv6m::pebble::CONSOLE_UART, b"hello\n");
+        said(&mut board, armv6m::pebble::PROTOCOL_UART, &frame(VIBRATION, &[0]));
+        said(&mut board, armv6m::pebble::PROTOCOL_UART, &frame(BATTERY, &[1, 2]));
+        assert_eq!((board.watch.vibrating, board.watch.buzzes), (false, 1));
+        assert_eq!(board.serial, b"hello\n", "and none of the protocol is on the console");
+        // Its console's finished lines are numbered in its status, so
+        // whoever typed at it can tell what it has said since.
+        said(&mut board, armv6m::pebble::CONSOLE_UART, b"pbl> help\r\n  fs  File system\r\npbl> ");
+        let status = board.status();
+        assert!(status.ends_with("console #1 hello\nconsole #2 pbl> help\nconsole #3   fs  File system\n"), "{status}");
+        assert!(!board_running(&[0xe7fe], &[]).status().contains("console #"));
+        // Its light is off until its firmware turns it on, and its clock
+        // says what it was told.
+        board.machine.set_wall_clock(1_800_000_000);
+        assert!(board.json().contains(r#""light":0,"wall":1800000000"#), "{}", board.json());
     }
 
     #[test]

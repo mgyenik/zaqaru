@@ -912,7 +912,16 @@ impl<S: Store, M: Machine> Kernel<'_, S, M> {
                 return Err(Errno::NoDevice);
             };
             for line in text.lines() {
-                if let Err(why) = board.command(line) {
+                // An app for a watch's phone to install is a file of the
+                // container's, which the board cannot read for itself.
+                let done = match line.trim().strip_prefix("phone install ") {
+                    Some(path) => self
+                        .read_file(path.trim().as_bytes())
+                        .map_err(|e| format!("phone install `{}`: {e:?}", path.trim()))
+                        .and_then(|pbw| board.install(&pbw)),
+                    None => board.command(line),
+                };
+                if let Err(why) = done {
                     refusal = Some(why);
                     break;
                 }

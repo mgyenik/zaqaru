@@ -49,7 +49,11 @@ impl Board {
         let debug = Rc::new(
             read(archive.as_bytes())
                 .map_err(|errno| format!("{archive}: {errno:?}"))
-                .and_then(|bytes| armv6m::zip::entry(&bytes, &entry).ok_or_else(|| format!("{archive}: no {entry}")))
+                // A firmware of one ELF is its own, whoever is asked for.
+                .and_then(|bytes| match armv6m::elf::is_elf(&bytes) {
+                    true => Ok(bytes),
+                    false => armv6m::zip::entry(&bytes, &entry).ok_or_else(|| format!("{archive}: no {entry}")),
+                })
                 .and_then(|elf| Debug::read(&elf).map_err(|why| format!("{entry}: {why}"))),
         );
         cache.owners.insert(owner.to_string(), Rc::clone(&debug));
@@ -148,6 +152,11 @@ impl Board {
         };
         if owner == "kernel" {
             return (cpu.ipsr != 0).then(|| (live(), true));
+        }
+        // A firmware of one ELF is all of what runs: where the core is, is
+        // where it is.
+        if map.tasks.is_empty() && owner == map.kernel.name {
+            return Some((live(), true));
         }
         let index = map.owner(owner)?.index?;
         let kernel = self.debug_of("kernel", read)?;
