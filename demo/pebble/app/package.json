@@ -1,0 +1,15 @@
+{
+  "name": "bench",
+  "author": "zaqaru",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "pebble": {
+    "displayName": "Bench",
+    "sdkVersion": "3",
+    "targetPlatforms": ["gabbro"],
+    "watchapp": {"watchface": false},
+    "resources": {"media": []},
+    "uuid": "7a61716b-6172-7500-8e5c-62656e636801"
+  }
+}

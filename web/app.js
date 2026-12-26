@@ -996,6 +996,19 @@ function makeScreenPanel() {
   $("panels").prepend(element);
   equipPanel(element);
   screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel });
+  // A file dropped on the screen goes where one dropped on the terminal
+  // does: an app, dropped on a watch, is installed on it.
+  element.ondragover = (event) => {
+    if (!event.dataTransfer?.types.includes("Files") || terminalId === null) return;
+    event.preventDefault();
+    element.classList.add("dropping");
+  };
+  element.ondragleave = () => element.classList.remove("dropping");
+  element.ondrop = async (event) => {
+    event.preventDefault();
+    element.classList.remove("dropping");
+    for (const file of event.dataTransfer.files) await uploadToTerminal(file);
+  };
 }
 
 /// Where a pixel of the board's screen came from: the byte the display
@@ -1184,6 +1197,11 @@ function terminalWrite(text) {
   text = text.replace(/\x1b\]([02]);([^\x07\x1b]*)(?:\x07|\x1b\\)/g, (_, kind, title) => {
     $("term-title").textContent = title;
     $("term-sub").textContent = "";
+    // A watch's bench has no Humility to suggest, nor examples to flash.
+    if (/^Pebble/.test(title)) {
+      $("term-in").placeholder = "press select";
+      $("term-example").hidden = true;
+    }
     return "";
   });
   const out = $("term-out");

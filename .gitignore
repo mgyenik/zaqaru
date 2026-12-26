@@ -22,7 +22,7 @@
 /target-linux
 /target-profile
 
-# The board demos: the Hubris checkout they are built from (web/demo_build.py),
-# and the shareware Doom WAD, which is not ours to commit.
+# The board demos: the Hubris and Pebble OS checkouts they are built from
+# (web/demo_build.py), and the shareware Doom WAD, which is not ours to commit.
 /target-demo
 /demo/doom/*.wad

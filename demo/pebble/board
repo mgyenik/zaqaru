@@ -1,0 +1,18 @@
+# The board on this container's bench, which zaqaru's kernel runs: a Pebble
+# Round 2, as Pebble OS's own emulator board (`qemu_pebble/m33`) has it — a
+# Cortex-M33 with the watch's round 260-pixel display, four buttons and a
+# touchscreen, and Pebble OS built for it. `probe` is where a GDB server
+# listens.
+chip     pebble
+name     pebble-round-2
+# The firmware: the image of the internal flash, as the Pebble OS build
+# leaves it for its emulator. (An ELF executable is taken too, loaded as an
+# emulator loads a kernel: each segment to where it says it goes.)
+image    /pebble/firmware.bin
+# The same firmware as its ELF, for what the image no longer says: which
+# function or static an address is in, and the source line it came from.
+archive  /pebble/pebbleos.elf
+# The external flash: the system's resources and the file system, and so
+# the watch's apps and settings.
+extflash /pebble/flash.bin
+probe    127.0.0.1:3333

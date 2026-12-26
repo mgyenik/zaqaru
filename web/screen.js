@@ -25,6 +25,13 @@
 // begin 0xf0 to 0xf7, so the board tells the two apart. Movement is sent
 // at most every `MOUSE_MS`, what a packet could not carry kept for the
 // next, so a fast flick is not three bytes a pixel down a 115200-baud line.
+//
+// A watch — the Pebble machine, which says it is one with its frames — is
+// drawn the shape it is, with its buttons beside it, and takes neither a
+// keyboard's scan codes nor a mouse's packets: the arrow keys are its four
+// buttons (left is back, right is select), held while the key is, as
+// `button NAME down` and `up` lines; and a pointer on its screen is a
+// finger, `touch X Y` as it goes down and moves, `touch up` as it lifts.
 
 /// KeyboardEvent.code to set 1 scan codes, extended ones as two bytes.
 const SCAN_CODES = {
@@ -50,6 +57,17 @@ const SCAN_CODES = {
 const MOUSE_MS = 30;
 const MOUSE = 0xf0;
 
+/// KeyboardEvent.code to a watch's buttons, as Pebble OS's emulator has
+/// the arrows; and Enter and Escape, for what they mean everywhere else.
+const WATCH_KEYS = {
+  ArrowLeft: "back", ArrowUp: "up", ArrowRight: "select", ArrowDown: "down",
+  Escape: "back", Backspace: "back", Enter: "select",
+};
+/// How bright a watch's picture is with its backlight off, of 255.
+const BACKLIGHT_OFF = 180;
+/// How often a finger's moving is sent, at most.
+const TOUCH_MS = 16;
+
 const hex = (bytes) => bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
 
 export class ScreenView {
@@ -69,8 +87,12 @@ export class ScreenView {
     this.held = new Set();
     this.shown = 0; // frames drawn, and since when, for the rate
     this.since = performance.now();
-    body.innerHTML = `<canvas class="screen-canvas" tabindex="0" title="click, then play: the mouse turns, walks and fires (right button strafes); arrows move, Ctrl or ⌘ fires, Space opens, Alt strafes, Shift runs; Esc lets the mouse go, and again for the menu. Alt-click a pixel to ask where it came from"></canvas>
+    body.innerHTML = `<div class="screen-frame"><canvas class="screen-canvas" tabindex="0" title="click, then play: the mouse turns, walks and fires (right button strafes); arrows move, Ctrl or ⌘ fires, Space opens, Alt strafes, Shift runs; Esc lets the mouse go, and again for the menu. Alt-click a pixel to ask where it came from"></canvas></div>
       <div class="dim screen-status">no frame yet</div>`;
+    this.watch = false; // whether the board is a watch: its frames say
+    this.buzzes = 0; // how many times it has buzzed, as of the frame drawn
+    this.finger = null; // where a finger is on a watch's screen, if one is
+    this.fingerAt = 0;
     this.canvas = body.querySelector("canvas");
     this.status = body.querySelector(".screen-status");
     this.context = this.canvas.getContext("2d");
@@ -82,6 +104,15 @@ export class ScreenView {
       for (const code of this.held) this.send(code, false);
       this.held.clear();
     });
+    // A watch's screen is touched, not clicked: see `touch`.
+    this.canvas.addEventListener("pointermove", (event) => this.finger && this.touch(event, false));
+    for (const lifted of ["pointerup", "pointercancel"]) {
+      this.canvas.addEventListener(lifted, () => {
+        if (!this.finger) return;
+        this.finger = null;
+        this.type("touch up");
+      });
+    }
     this.canvas.addEventListener("pointerdown", (event) => {
       // Alt-click, the pointer free: where that pixel came from, not a game.
       if (event.altKey && this.ask && document.pointerLockElement !== this.canvas) {
@@ -92,6 +123,10 @@ export class ScreenView {
         return this.ask(x, y);
       }
       this.canvas.focus();
+      if (this.watch) {
+        this.canvas.setPointerCapture?.(event.pointerId);
+        return this.touch(event, true);
+      }
       if (document.pointerLockElement !== this.canvas) this.canvas.requestPointerLock?.();
     });
     this.buttons = 0; // held, as the packet's low bits have them
@@ -129,8 +164,57 @@ export class ScreenView {
     requestAnimationFrame(tick);
   }
 
+  /// The board is a watch: its shape, its buttons beside its screen, and
+  /// what the panel says of itself.
+  becomeWatch(round) {
+    this.watch = true;
+    // A watch is told its time zone by its phone, and the bench is this
+    // one's: the zone here, by its offset and — for its daylight saving,
+    // which the firmware knows by name — its name.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+    this.type(`zone ${-new Date().getTimezoneOffset()} ${/^[\w+\/-]+$/.test(zone) ? zone : ""}`.trim());
+    const frame = this.canvas.parentElement;
+    frame.classList.add("watch");
+    this.canvas.classList.toggle("round", round);
+    this.canvas.title = "a watch: the arrow keys are its buttons — left is back, right is select — and the pointer a finger on its screen: tap a row to open it, drag to scroll, swipe right to go back. Its picture dims as its backlight goes out. Alt-click a pixel to ask where it came from";
+    const button = (name) => `<button type="button" class="watch-button" data-button="${name}" title="${name}">${name}</button>`;
+    frame.insertAdjacentHTML("afterbegin", `<div class="watch-side">${button("back")}</div>`);
+    frame.insertAdjacentHTML("beforeend", `<div class="watch-side">${button("up")}${button("select")}${button("down")}</div>`);
+    for (const element of frame.querySelectorAll(".watch-button")) {
+      const name = element.dataset.button;
+      let held = false;
+      const set = (down) => {
+        if (held === down) return;
+        held = down;
+        element.classList.toggle("held", down);
+        this.type(`button ${name} ${down ? "down" : "up"}`);
+      };
+      element.addEventListener("pointerdown", (event) => {
+        element.setPointerCapture?.(event.pointerId);
+        set(true);
+      });
+      for (const lifted of ["pointerup", "pointercancel", "blur"]) element.addEventListener(lifted, () => set(false));
+    }
+    const heading = this.canvas.closest(".panel")?.querySelector("h2");
+    if (heading) heading.innerHTML = `<span class="path">screen</span> — the watch's; click it and use the arrow keys, or touch it`;
+  }
+
+  /// A finger on a watch's screen, down or moved: the pixel under it.
+  touch(event, down) {
+    const now = performance.now();
+    if (!down && now - this.fingerAt < TOUCH_MS) return;
+    const box = this.canvas.getBoundingClientRect();
+    const at = (offset, size, pixels) => Math.max(0, Math.min(pixels - 1, Math.floor((offset / size) * pixels)));
+    const x = at(event.clientX - box.left, box.width, this.canvas.width);
+    const y = at(event.clientY - box.top, box.height, this.canvas.height);
+    if (!down && this.finger[0] === x && this.finger[1] === y) return;
+    this.finger = [x, y];
+    this.fingerAt = now;
+    this.type(`touch ${x} ${y}`);
+  }
+
   key(event, down) {
-    const code = SCAN_CODES[event.code];
+    const code = (this.watch ? WATCH_KEYS : SCAN_CODES)[event.code];
     if (!code) return;
     event.preventDefault();
     event.stopPropagation();
@@ -142,6 +226,7 @@ export class ScreenView {
   }
 
   send(name, down) {
+    if (this.watch) return this.type(`button ${WATCH_KEYS[name]} ${down ? "down" : "up"}`);
     const code = SCAN_CODES[name];
     const bytes = down ? code : [...code.slice(0, -1), code.at(-1) | 0x80];
     this.type(`keys ${hex(bytes)}`);
@@ -150,6 +235,7 @@ export class ScreenView {
   /// A mouse packet, when the mouse has moved or a button changed: at most
   /// a signed byte of movement each way, the rest kept for the next.
   sendMouse() {
+    if (this.watch) return;
     const [x, y] = this.moved;
     if (!x && !y && this.buttons === this.sentButtons) return;
     const clamp = (n) => Math.max(-127, Math.min(127, Math.trunc(n)));
@@ -183,7 +269,15 @@ export class ScreenView {
     }
   }
 
-  draw({ frame, width, height, format, palette, pixels }) {
+  draw({ frame, width, height, format, palette, pixels, watch = false, round = false, buzzes = 0, light = 100 }) {
+    if (watch && !this.watch) this.becomeWatch(round);
+    // The motor has run since the last frame: the watch is seen to buzz.
+    if (buzzes > this.buzzes) {
+      this.canvas.classList.remove("buzz");
+      void this.canvas.offsetWidth;
+      this.canvas.classList.add("buzz");
+    }
+    this.buzzes = buzzes;
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
@@ -206,6 +300,16 @@ export class ScreenView {
         out[o + 1] = bytes[i + 1];
         out[o + 2] = bytes[i + 2];
         out[o + 3] = 255;
+      }
+    }
+    // A watch's backlight: off, its picture is as dim as Pebble OS's own
+    // emulator shows it, 180 parts in 255, and on, as bright as it is drawn.
+    if (watch && light < 100) {
+      const level = (BACKLIGHT_OFF + ((255 - BACKLIGHT_OFF) * light) / 100) / 255;
+      for (let o = 0; o < out.length; o += 4) {
+        out[o] *= level;
+        out[o + 1] *= level;
+        out[o + 2] *= level;
       }
     }
     this.context.putImageData(this.image, 0, 0);

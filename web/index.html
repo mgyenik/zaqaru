@@ -95,6 +95,16 @@
   .screen-canvas { display: block; width: 100%; max-width: 960px; aspect-ratio: 8 / 5; margin: 0 auto; image-rendering: pixelated; background: #000; outline: none; }
   .screen-canvas:focus { box-shadow: 0 0 0 2px var(--accent, #4a8); }
   .screen-status { text-align: center; margin-top: 4px; }
+  /* A watch: its screen the size it is twice over, its buttons beside it. */
+  .screen-frame.watch { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 18px 0 10px; }
+  .screen-frame.watch .screen-canvas { width: 390px; max-width: 60vw; aspect-ratio: 1; margin: 0; box-shadow: 0 0 0 10px #1b1b1f, 0 0 0 12px #4a4a52; touch-action: none; cursor: pointer; }
+  .screen-frame.watch .screen-canvas.round { border-radius: 50%; }
+  .screen-frame.watch .screen-canvas:focus { box-shadow: 0 0 0 10px #1b1b1f, 0 0 0 12px var(--accent, #4a8); }
+  .watch-side { display: flex; flex-direction: column; gap: 22px; }
+  .watch-button { font: inherit; font-size: 11px; width: 58px; padding: 9px 0; border: 1px solid #4a4a52; border-radius: 6px; background: #1b1b1f; color: #ccc; cursor: pointer; touch-action: none; user-select: none; }
+  .watch-button.held { background: var(--accent, #4a8); color: #000; }
+  @keyframes watch-buzz { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-3px); } 40%, 80% { transform: translateX(3px); } }
+  .screen-canvas.buzz { animation: watch-buzz 0.12s linear 3; }
   body.opening.bench #panels > #terminal:not(#edge), body.opening.bench #panels > .panel[data-pattern="board"]:not(#edge), body.opening.bench #panels > .panel[data-pattern="usb"]:not(#edge) { display: block; }
   .panel.terminal { max-height: none; }
   #term-out { min-height: 18em; max-height: 60vh; overflow: auto; }
@@ -422,7 +432,7 @@
 </head>
 <body>
 <header>
-  <label>demo <select id="demo"><option value="">Custom</option><option value="django">Django</option><option value="jupyter">Jupyter Notebook</option><option value="hubris">Hubris</option><option value="doom">Doom</option></select></label>
+  <label>demo <select id="demo"><option value="">Custom</option><option value="django">Django</option><option value="jupyter">Jupyter Notebook</option><option value="hubris">Hubris</option><option value="doom">Doom</option><option value="pebble">Pebble Round 2</option></select></label>
   <button id="reset" title="Reload the snapshot; discards guest changes">reset</button>
   <strong>zaqaru</strong>
   <span id="controls">

@@ -93,7 +93,7 @@ try {
       const t0 = Date.now();
       await until(`(() => { const now = ${prompt}; return now !== ${JSON.stringify(before)} && !now.includes('*') && ${notebook}.querySelector('.jp-CodeCell .jp-OutputArea-output')?.textContent.trim() === '2'; })()`, 120000);
       log(`jupyter: a cell ran, in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-    } else if (name === 'hubris' || name === 'doom') {
+    } else if (name === 'hubris' || name === 'doom' || name === 'pebble') {
       const t0 = Date.now();
       const prompts = await evaluate(`(${page}.querySelector('#term-out').textContent.match(/(^|\\n)\\$ /g) ?? []).length`);
       await evaluate(`(() => { const doc = ${page}; doc.querySelector('#term-in').value = 'help'; doc.querySelector('#term-form').requestSubmit(); })()`);

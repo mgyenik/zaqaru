@@ -1,0 +1,2558 @@
+# What is asked of the reference emulator: see probe.py. First every
+# register as the machine comes up; then each written all-ones, and zero,
+# on a machine of its own; then what the drivers do, and near it.
+machine reset
+r 40000004
+r 40000008
+r 4000000c
+r 40000010
+r 40000014
+r 40000018
+r 4000001c
+r 40001004
+r 40001008
+r 4000100c
+r 40001010
+r 40001014
+r 40001018
+r 4000101c
+r 40002004
+r 40002008
+r 4000200c
+r 40002010
+r 40002014
+r 40002018
+r 4000201c
+r 40003000
+r 40003004
+r 40003008
+r 4000300c
+r 40003010
+r 40003014
+r 40003018
+r 4000301c
+r 40003020
+r 40003024
+r 40003028
+r 4000302c
+r 40003030
+r 40003034
+r 40003038
+r 4000303c
+r 40004000
+r 40004004
+r 40004008
+r 4000400c
+r 40004010
+r 40004014
+r 40004018
+r 4000401c
+r 40004020
+r 40004024
+r 40004028
+r 4000402c
+r 40004030
+r 40004034
+r 40004038
+r 4000403c
+r 40005000
+r 40005004
+r 40005008
+r 4000500c
+r 40005010
+r 40005014
+r 40005018
+r 4000501c
+r 40005020
+r 40005024
+r 40005028
+r 4000502c
+r 40005030
+r 40005034
+r 40005038
+r 4000503c
+r 40006000
+r 40006004
+r 40006008
+r 4000600c
+r 40006010
+r 40006014
+r 40006018
+r 4000601c
+r 40006020
+r 40006024
+r 40006028
+r 4000602c
+r 40006030
+r 40006034
+r 40006038
+r 4000603c
+r 40007000
+r 40007004
+r 40007008
+r 4000700c
+r 40007010
+r 40007014
+r 40007018
+r 4000701c
+r 40007020
+r 40007024
+r 40007028
+r 4000702c
+r 40007030
+r 40007034
+r 40007038
+r 4000703c
+r 40007040
+r 40007044
+r 40007048
+r 4000704c
+r 40007050
+r 40007054
+r 40007058
+r 4000705c
+r 40007060
+r 40007064
+r 40007068
+r 4000706c
+r 40007070
+r 40007074
+r 40007078
+r 4000707c
+r 40008000
+r 40008004
+r 40008008
+r 4000800c
+r 40008010
+r 40008014
+r 40008018
+r 4000801c
+r 40008020
+r 40008024
+r 40008028
+r 4000802c
+r 40008030
+r 40008034
+r 40008038
+r 4000803c
+r 40008040
+r 40008044
+r 40008048
+r 4000804c
+r 40008050
+r 40008054
+r 40008058
+r 4000805c
+r 40008060
+r 40008064
+r 40008068
+r 4000806c
+r 40008070
+r 40008074
+r 40008078
+r 4000807c
+r 40010000
+r 40010004
+r 40010008
+r 4001000c
+r 40010010
+r 40010014
+r 40010018
+r 4001001c
+r 40010020
+r 40010024
+r 40010028
+r 4001002c
+r 40010030
+r 40010034
+r 40010038
+r 4001003c
+r 40011000
+r 40011004
+r 40011008
+r 4001100c
+r 40011010
+r 40011014
+r 40011018
+r 4001101c
+r 40011020
+r 40011024
+r 40011028
+r 4001102c
+r 40011030
+r 40011034
+r 40011038
+r 4001103c
+r 40012000
+r 40012004
+r 40012008
+r 4001200c
+r 40012010
+r 40012014
+r 40012018
+r 4001201c
+r 40012020
+r 40012024
+r 40012028
+r 4001202c
+r 40012030
+r 40012034
+r 40012038
+r 4001203c
+r 40012040
+r 40012044
+r 40012048
+r 4001204c
+r 40012050
+r 40012054
+r 40012058
+r 4001205c
+r 40012060
+r 40012064
+r 40012068
+r 4001206c
+r 40012070
+r 40012074
+r 40012078
+r 4001207c
+r 40013000
+r 40013004
+r 40013008
+r 4001300c
+r 40013010
+r 40013014
+r 40013018
+r 4001301c
+r 40014004
+r 40014008
+r 4001400c
+r 40014010
+r 40014014
+r 40014018
+r 4001401c
+r 40008400
+r 40008404
+r 400085fc
+r 40008600
+r 40008800
+r 40008804
+r 40008bfc
+r 40008c00
+r 40013c00
+r 40013fd0
+r 40013fd4
+r 40013fd8
+r 40013fdc
+r 40013fe0
+r 40013fe4
+r 40013fe8
+r 40013fec
+r 40013ff0
+r 40013ff4
+r 40013ff8
+r 40013ffc
+r e000e004
+r e000e010
+r e000e014
+r e000e018
+r e000e01c
+r e000ed00
+r e000ed04
+r e000ed08
+r e000ed0c
+r e000ed10
+r e000ed14
+r e000ed18
+r e000ed1c
+r e000ed20
+r e000ed24
+r e000ed28
+r e000ed2c
+r e000ed30
+r e000ed34
+r e000ed38
+r e000ed3c
+r e000ed40
+r e000ed44
+r e000ed48
+r e000ed4c
+r e000ed50
+r e000ed54
+r e000ed58
+r e000ed5c
+r e000ed60
+r e000ed64
+r e000ed68
+r e000ed6c
+r e000ed70
+r e000ed74
+r e000ed78
+r e000ed7c
+r e000ed80
+r e000ed84
+r e000ed88
+r e000ed8c
+r e000ed90
+r e000ed94
+r e000ed98
+r e000ed9c
+r e000eda0
+r e000edc0
+r e000edc4
+r e000edd0
+r e000edd4
+r e000edd8
+r e000eddc
+r e000ede0
+r e000ede4
+r e000ede8
+r e000edfc
+r e000ef34
+r e000ef38
+r e000ef3c
+r e000ef40
+r e000ef44
+r e000ef48
+r e000e100
+r e000e104
+r e000e200
+r e000e400
+r e000e41c
+r e000e42c
+r e000e430
+machine uart0+04=ffffffff
+w 40000004 ffffffff
+r 40000004
+machine uart0+04=00000000
+w 40000004 00000000
+r 40000004
+machine uart0+08=ffffffff
+w 40000008 ffffffff
+r 40000008
+machine uart0+08=00000000
+w 40000008 00000000
+r 40000008
+machine uart0+0c=ffffffff
+w 4000000c ffffffff
+r 4000000c
+machine uart0+0c=00000000
+w 4000000c 00000000
+r 4000000c
+machine uart0+10=ffffffff
+w 40000010 ffffffff
+r 40000010
+machine uart0+10=00000000
+w 40000010 00000000
+r 40000010
+machine uart0+14=ffffffff
+w 40000014 ffffffff
+r 40000014
+machine uart0+14=00000000
+w 40000014 00000000
+r 40000014
+machine uart0+18=ffffffff
+w 40000018 ffffffff
+r 40000018
+machine uart0+18=00000000
+w 40000018 00000000
+r 40000018
+machine uart0+1c=ffffffff
+w 4000001c ffffffff
+r 4000001c
+machine uart0+1c=00000000
+w 4000001c 00000000
+r 4000001c
+machine uart1+04=ffffffff
+w 40001004 ffffffff
+r 40001004
+machine uart1+04=00000000
+w 40001004 00000000
+r 40001004
+machine uart1+08=ffffffff
+w 40001008 ffffffff
+r 40001008
+machine uart1+08=00000000
+w 40001008 00000000
+r 40001008
+machine uart1+0c=ffffffff
+w 4000100c ffffffff
+r 4000100c
+machine uart1+0c=00000000
+w 4000100c 00000000
+r 4000100c
+machine uart1+10=ffffffff
+w 40001010 ffffffff
+r 40001010
+machine uart1+10=00000000
+w 40001010 00000000
+r 40001010
+machine uart1+14=ffffffff
+w 40001014 ffffffff
+r 40001014
+machine uart1+14=00000000
+w 40001014 00000000
+r 40001014
+machine uart1+18=ffffffff
+w 40001018 ffffffff
+r 40001018
+machine uart1+18=00000000
+w 40001018 00000000
+r 40001018
+machine uart1+1c=ffffffff
+w 4000101c ffffffff
+r 4000101c
+machine uart1+1c=00000000
+w 4000101c 00000000
+r 4000101c
+machine uart2+04=ffffffff
+w 40002004 ffffffff
+r 40002004
+machine uart2+04=00000000
+w 40002004 00000000
+r 40002004
+machine uart2+08=ffffffff
+w 40002008 ffffffff
+r 40002008
+machine uart2+08=00000000
+w 40002008 00000000
+r 40002008
+machine uart2+0c=ffffffff
+w 4000200c ffffffff
+r 4000200c
+machine uart2+0c=00000000
+w 4000200c 00000000
+r 4000200c
+machine uart2+10=ffffffff
+w 40002010 ffffffff
+r 40002010
+machine uart2+10=00000000
+w 40002010 00000000
+r 40002010
+machine uart2+14=ffffffff
+w 40002014 ffffffff
+r 40002014
+machine uart2+14=00000000
+w 40002014 00000000
+r 40002014
+machine uart2+18=ffffffff
+w 40002018 ffffffff
+r 40002018
+machine uart2+18=00000000
+w 40002018 00000000
+r 40002018
+machine uart2+1c=ffffffff
+w 4000201c ffffffff
+r 4000201c
+machine uart2+1c=00000000
+w 4000201c 00000000
+r 4000201c
+machine timer0+00=ffffffff
+w 40003000 ffffffff
+r 40003000
+machine timer0+00=00000000
+w 40003000 00000000
+r 40003000
+machine timer0+04=ffffffff
+w 40003004 ffffffff
+r 40003004
+machine timer0+04=00000000
+w 40003004 00000000
+r 40003004
+machine timer0+08=ffffffff
+w 40003008 ffffffff
+r 40003008
+machine timer0+08=00000000
+w 40003008 00000000
+r 40003008
+machine timer0+0c=ffffffff
+w 4000300c ffffffff
+r 4000300c
+machine timer0+0c=00000000
+w 4000300c 00000000
+r 4000300c
+machine timer0+10=ffffffff
+w 40003010 ffffffff
+r 40003010
+machine timer0+10=00000000
+w 40003010 00000000
+r 40003010
+machine timer0+14=ffffffff
+w 40003014 ffffffff
+r 40003014
+machine timer0+14=00000000
+w 40003014 00000000
+r 40003014
+machine timer0+18=ffffffff
+w 40003018 ffffffff
+r 40003018
+machine timer0+18=00000000
+w 40003018 00000000
+r 40003018
+machine timer0+1c=ffffffff
+w 4000301c ffffffff
+r 4000301c
+machine timer0+1c=00000000
+w 4000301c 00000000
+r 4000301c
+machine timer0+20=ffffffff
+w 40003020 ffffffff
+r 40003020
+machine timer0+20=00000000
+w 40003020 00000000
+r 40003020
+machine timer0+24=ffffffff
+w 40003024 ffffffff
+r 40003024
+machine timer0+24=00000000
+w 40003024 00000000
+r 40003024
+machine timer0+28=ffffffff
+w 40003028 ffffffff
+r 40003028
+machine timer0+28=00000000
+w 40003028 00000000
+r 40003028
+machine timer0+2c=ffffffff
+w 4000302c ffffffff
+r 4000302c
+machine timer0+2c=00000000
+w 4000302c 00000000
+r 4000302c
+machine timer0+30=ffffffff
+w 40003030 ffffffff
+r 40003030
+machine timer0+30=00000000
+w 40003030 00000000
+r 40003030
+machine timer0+34=ffffffff
+w 40003034 ffffffff
+r 40003034
+machine timer0+34=00000000
+w 40003034 00000000
+r 40003034
+machine timer0+38=ffffffff
+w 40003038 ffffffff
+r 40003038
+machine timer0+38=00000000
+w 40003038 00000000
+r 40003038
+machine timer0+3c=ffffffff
+w 4000303c ffffffff
+r 4000303c
+machine timer0+3c=00000000
+w 4000303c 00000000
+r 4000303c
+machine timer1+00=ffffffff
+w 40004000 ffffffff
+r 40004000
+machine timer1+00=00000000
+w 40004000 00000000
+r 40004000
+machine timer1+04=ffffffff
+w 40004004 ffffffff
+r 40004004
+machine timer1+04=00000000
+w 40004004 00000000
+r 40004004
+machine timer1+08=ffffffff
+w 40004008 ffffffff
+r 40004008
+machine timer1+08=00000000
+w 40004008 00000000
+r 40004008
+machine timer1+0c=ffffffff
+w 4000400c ffffffff
+r 4000400c
+machine timer1+0c=00000000
+w 4000400c 00000000
+r 4000400c
+machine timer1+10=ffffffff
+w 40004010 ffffffff
+r 40004010
+machine timer1+10=00000000
+w 40004010 00000000
+r 40004010
+machine timer1+14=ffffffff
+w 40004014 ffffffff
+r 40004014
+machine timer1+14=00000000
+w 40004014 00000000
+r 40004014
+machine timer1+18=ffffffff
+w 40004018 ffffffff
+r 40004018
+machine timer1+18=00000000
+w 40004018 00000000
+r 40004018
+machine timer1+1c=ffffffff
+w 4000401c ffffffff
+r 4000401c
+machine timer1+1c=00000000
+w 4000401c 00000000
+r 4000401c
+machine timer1+20=ffffffff
+w 40004020 ffffffff
+r 40004020
+machine timer1+20=00000000
+w 40004020 00000000
+r 40004020
+machine timer1+24=ffffffff
+w 40004024 ffffffff
+r 40004024
+machine timer1+24=00000000
+w 40004024 00000000
+r 40004024
+machine timer1+28=ffffffff
+w 40004028 ffffffff
+r 40004028
+machine timer1+28=00000000
+w 40004028 00000000
+r 40004028
+machine timer1+2c=ffffffff
+w 4000402c ffffffff
+r 4000402c
+machine timer1+2c=00000000
+w 4000402c 00000000
+r 4000402c
+machine timer1+30=ffffffff
+w 40004030 ffffffff
+r 40004030
+machine timer1+30=00000000
+w 40004030 00000000
+r 40004030
+machine timer1+34=ffffffff
+w 40004034 ffffffff
+r 40004034
+machine timer1+34=00000000
+w 40004034 00000000
+r 40004034
+machine timer1+38=ffffffff
+w 40004038 ffffffff
+r 40004038
+machine timer1+38=00000000
+w 40004038 00000000
+r 40004038
+machine timer1+3c=ffffffff
+w 4000403c ffffffff
+r 4000403c
+machine timer1+3c=00000000
+w 4000403c 00000000
+r 4000403c
+machine rtc+00=ffffffff
+w 40005000 ffffffff
+r 40005000
+machine rtc+00=00000000
+w 40005000 00000000
+r 40005000
+machine rtc+04=ffffffff
+w 40005004 ffffffff
+r 40005004
+machine rtc+04=00000000
+w 40005004 00000000
+r 40005004
+machine rtc+08=ffffffff
+w 40005008 ffffffff
+r 40005008
+machine rtc+08=00000000
+w 40005008 00000000
+r 40005008
+machine rtc+0c=ffffffff
+w 4000500c ffffffff
+r 4000500c
+machine rtc+0c=00000000
+w 4000500c 00000000
+r 4000500c
+machine rtc+10=ffffffff
+w 40005010 ffffffff
+r 40005010
+machine rtc+10=00000000
+w 40005010 00000000
+r 40005010
+machine rtc+14=ffffffff
+w 40005014 ffffffff
+r 40005014
+machine rtc+14=00000000
+w 40005014 00000000
+r 40005014
+machine rtc+18=ffffffff
+w 40005018 ffffffff
+r 40005018
+machine rtc+18=00000000
+w 40005018 00000000
+r 40005018
+machine rtc+1c=ffffffff
+w 4000501c ffffffff
+r 4000501c
+machine rtc+1c=00000000
+w 4000501c 00000000
+r 4000501c
+machine rtc+20=ffffffff
+w 40005020 ffffffff
+r 40005020
+machine rtc+20=00000000
+w 40005020 00000000
+r 40005020
+machine rtc+24=ffffffff
+w 40005024 ffffffff
+r 40005024
+machine rtc+24=00000000
+w 40005024 00000000
+r 40005024
+machine rtc+28=ffffffff
+w 40005028 ffffffff
+r 40005028
+machine rtc+28=00000000
+w 40005028 00000000
+r 40005028
+machine rtc+2c=ffffffff
+w 4000502c ffffffff
+r 4000502c
+machine rtc+2c=00000000
+w 4000502c 00000000
+r 4000502c
+machine rtc+30=ffffffff
+w 40005030 ffffffff
+r 40005030
+machine rtc+30=00000000
+w 40005030 00000000
+r 40005030
+machine rtc+34=ffffffff
+w 40005034 ffffffff
+r 40005034
+machine rtc+34=00000000
+w 40005034 00000000
+r 40005034
+machine rtc+38=ffffffff
+w 40005038 ffffffff
+r 40005038
+machine rtc+38=00000000
+w 40005038 00000000
+r 40005038
+machine rtc+3c=ffffffff
+w 4000503c ffffffff
+r 4000503c
+machine rtc+3c=00000000
+w 4000503c 00000000
+r 4000503c
+machine gpio+00=ffffffff
+w 40006000 ffffffff
+r 40006000
+machine gpio+00=00000000
+w 40006000 00000000
+r 40006000
+machine gpio+04=ffffffff
+w 40006004 ffffffff
+r 40006004
+machine gpio+04=00000000
+w 40006004 00000000
+r 40006004
+machine gpio+08=ffffffff
+w 40006008 ffffffff
+r 40006008
+machine gpio+08=00000000
+w 40006008 00000000
+r 40006008
+machine gpio+0c=ffffffff
+w 4000600c ffffffff
+r 4000600c
+machine gpio+0c=00000000
+w 4000600c 00000000
+r 4000600c
+machine gpio+10=ffffffff
+w 40006010 ffffffff
+r 40006010
+machine gpio+10=00000000
+w 40006010 00000000
+r 40006010
+machine gpio+14=ffffffff
+w 40006014 ffffffff
+r 40006014
+machine gpio+14=00000000
+w 40006014 00000000
+r 40006014
+machine gpio+18=ffffffff
+w 40006018 ffffffff
+r 40006018
+machine gpio+18=00000000
+w 40006018 00000000
+r 40006018
+machine gpio+1c=ffffffff
+w 4000601c ffffffff
+r 4000601c
+machine gpio+1c=00000000
+w 4000601c 00000000
+r 4000601c
+machine gpio+20=ffffffff
+w 40006020 ffffffff
+r 40006020
+machine gpio+20=00000000
+w 40006020 00000000
+r 40006020
+machine gpio+24=ffffffff
+w 40006024 ffffffff
+r 40006024
+machine gpio+24=00000000
+w 40006024 00000000
+r 40006024
+machine gpio+28=ffffffff
+w 40006028 ffffffff
+r 40006028
+machine gpio+28=00000000
+w 40006028 00000000
+r 40006028
+machine gpio+2c=ffffffff
+w 4000602c ffffffff
+r 4000602c
+machine gpio+2c=00000000
+w 4000602c 00000000
+r 4000602c
+machine gpio+30=ffffffff
+w 40006030 ffffffff
+r 40006030
+machine gpio+30=00000000
+w 40006030 00000000
+r 40006030
+machine gpio+34=ffffffff
+w 40006034 ffffffff
+r 40006034
+machine gpio+34=00000000
+w 40006034 00000000
+r 40006034
+machine gpio+38=ffffffff
+w 40006038 ffffffff
+r 40006038
+machine gpio+38=00000000
+w 40006038 00000000
+r 40006038
+machine gpio+3c=ffffffff
+w 4000603c ffffffff
+r 4000603c
+machine gpio+3c=00000000
+w 4000603c 00000000
+r 4000603c
+machine sysctrl+00=ffffffff
+w 40007000 ffffffff
+r 40007000
+machine sysctrl+00=00000000
+w 40007000 00000000
+r 40007000
+machine sysctrl+04=ffffffff
+w 40007004 ffffffff
+r 40007004
+machine sysctrl+04=00000000
+w 40007004 00000000
+r 40007004
+machine sysctrl+08=ffffffff
+w 40007008 ffffffff
+r 40007008
+machine sysctrl+08=00000000
+w 40007008 00000000
+r 40007008
+machine sysctrl+0c=ffffffff
+w 4000700c ffffffff
+r 4000700c
+machine sysctrl+0c=00000000
+w 4000700c 00000000
+r 4000700c
+machine sysctrl+10=ffffffff
+w 40007010 ffffffff
+r 40007010
+machine sysctrl+10=00000000
+w 40007010 00000000
+r 40007010
+machine sysctrl+14=ffffffff
+w 40007014 ffffffff
+r 40007014
+machine sysctrl+14=00000000
+w 40007014 00000000
+r 40007014
+machine sysctrl+18=ffffffff
+w 40007018 ffffffff
+r 40007018
+machine sysctrl+18=00000000
+w 40007018 00000000
+r 40007018
+machine sysctrl+1c=ffffffff
+w 4000701c ffffffff
+r 4000701c
+machine sysctrl+1c=00000000
+w 4000701c 00000000
+r 4000701c
+machine sysctrl+20=ffffffff
+w 40007020 ffffffff
+r 40007020
+machine sysctrl+20=00000000
+w 40007020 00000000
+r 40007020
+machine sysctrl+24=ffffffff
+w 40007024 ffffffff
+r 40007024
+machine sysctrl+24=00000000
+w 40007024 00000000
+r 40007024
+machine sysctrl+28=ffffffff
+w 40007028 ffffffff
+r 40007028
+machine sysctrl+28=00000000
+w 40007028 00000000
+r 40007028
+machine sysctrl+2c=ffffffff
+w 4000702c ffffffff
+r 4000702c
+machine sysctrl+2c=00000000
+w 4000702c 00000000
+r 4000702c
+machine sysctrl+30=ffffffff
+w 40007030 ffffffff
+r 40007030
+machine sysctrl+30=00000000
+w 40007030 00000000
+r 40007030
+machine sysctrl+34=ffffffff
+w 40007034 ffffffff
+r 40007034
+machine sysctrl+34=00000000
+w 40007034 00000000
+r 40007034
+machine sysctrl+38=ffffffff
+w 40007038 ffffffff
+r 40007038
+machine sysctrl+38=00000000
+w 40007038 00000000
+r 40007038
+machine sysctrl+3c=ffffffff
+w 4000703c ffffffff
+r 4000703c
+machine sysctrl+3c=00000000
+w 4000703c 00000000
+r 4000703c
+machine sysctrl+40=ffffffff
+w 40007040 ffffffff
+r 40007040
+machine sysctrl+40=00000000
+w 40007040 00000000
+r 40007040
+machine sysctrl+44=ffffffff
+w 40007044 ffffffff
+r 40007044
+machine sysctrl+44=00000000
+w 40007044 00000000
+r 40007044
+machine sysctrl+48=ffffffff
+w 40007048 ffffffff
+r 40007048
+machine sysctrl+48=00000000
+w 40007048 00000000
+r 40007048
+machine sysctrl+4c=ffffffff
+w 4000704c ffffffff
+r 4000704c
+machine sysctrl+4c=00000000
+w 4000704c 00000000
+r 4000704c
+machine sysctrl+50=ffffffff
+w 40007050 ffffffff
+r 40007050
+machine sysctrl+50=00000000
+w 40007050 00000000
+r 40007050
+machine sysctrl+54=ffffffff
+w 40007054 ffffffff
+r 40007054
+machine sysctrl+54=00000000
+w 40007054 00000000
+r 40007054
+machine sysctrl+58=ffffffff
+w 40007058 ffffffff
+r 40007058
+machine sysctrl+58=00000000
+w 40007058 00000000
+r 40007058
+machine sysctrl+5c=ffffffff
+w 4000705c ffffffff
+r 4000705c
+machine sysctrl+5c=00000000
+w 4000705c 00000000
+r 4000705c
+machine sysctrl+60=ffffffff
+w 40007060 ffffffff
+r 40007060
+machine sysctrl+60=00000000
+w 40007060 00000000
+r 40007060
+machine sysctrl+64=ffffffff
+w 40007064 ffffffff
+r 40007064
+machine sysctrl+64=00000000
+w 40007064 00000000
+r 40007064
+machine sysctrl+68=ffffffff
+w 40007068 ffffffff
+r 40007068
+machine sysctrl+68=00000000
+w 40007068 00000000
+r 40007068
+machine sysctrl+6c=ffffffff
+w 4000706c ffffffff
+r 4000706c
+machine sysctrl+6c=00000000
+w 4000706c 00000000
+r 4000706c
+machine sysctrl+70=ffffffff
+w 40007070 ffffffff
+r 40007070
+machine sysctrl+70=00000000
+w 40007070 00000000
+r 40007070
+machine sysctrl+74=ffffffff
+w 40007074 ffffffff
+r 40007074
+machine sysctrl+74=00000000
+w 40007074 00000000
+r 40007074
+machine sysctrl+78=ffffffff
+w 40007078 ffffffff
+r 40007078
+machine sysctrl+78=00000000
+w 40007078 00000000
+r 40007078
+machine sysctrl+7c=ffffffff
+w 4000707c ffffffff
+r 4000707c
+machine sysctrl+7c=00000000
+w 4000707c 00000000
+r 4000707c
+machine display+00=ffffffff
+w 40008000 ffffffff
+r 40008000
+machine display+00=00000000
+w 40008000 00000000
+r 40008000
+machine display+04=ffffffff
+w 40008004 ffffffff
+r 40008004
+machine display+04=00000000
+w 40008004 00000000
+r 40008004
+machine display+08=ffffffff
+w 40008008 ffffffff
+r 40008008
+machine display+08=00000000
+w 40008008 00000000
+r 40008008
+machine display+0c=ffffffff
+w 4000800c ffffffff
+r 4000800c
+machine display+0c=00000000
+w 4000800c 00000000
+r 4000800c
+machine display+10=ffffffff
+w 40008010 ffffffff
+r 40008010
+machine display+10=00000000
+w 40008010 00000000
+r 40008010
+machine display+14=ffffffff
+w 40008014 ffffffff
+r 40008014
+machine display+14=00000000
+w 40008014 00000000
+r 40008014
+machine display+18=ffffffff
+w 40008018 ffffffff
+r 40008018
+machine display+18=00000000
+w 40008018 00000000
+r 40008018
+machine display+1c=ffffffff
+w 4000801c ffffffff
+r 4000801c
+machine display+1c=00000000
+w 4000801c 00000000
+r 4000801c
+machine display+20=ffffffff
+w 40008020 ffffffff
+r 40008020
+machine display+20=00000000
+w 40008020 00000000
+r 40008020
+machine display+24=ffffffff
+w 40008024 ffffffff
+r 40008024
+machine display+24=00000000
+w 40008024 00000000
+r 40008024
+machine display+28=ffffffff
+w 40008028 ffffffff
+r 40008028
+machine display+28=00000000
+w 40008028 00000000
+r 40008028
+machine display+2c=ffffffff
+w 4000802c ffffffff
+r 4000802c
+machine display+2c=00000000
+w 4000802c 00000000
+r 4000802c
+machine display+30=ffffffff
+w 40008030 ffffffff
+r 40008030
+machine display+30=00000000
+w 40008030 00000000
+r 40008030
+machine display+34=ffffffff
+w 40008034 ffffffff
+r 40008034
+machine display+34=00000000
+w 40008034 00000000
+r 40008034
+machine display+38=ffffffff
+w 40008038 ffffffff
+r 40008038
+machine display+38=00000000
+w 40008038 00000000
+r 40008038
+machine display+3c=ffffffff
+w 4000803c ffffffff
+r 4000803c
+machine display+3c=00000000
+w 4000803c 00000000
+r 4000803c
+machine display+40=ffffffff
+w 40008040 ffffffff
+r 40008040
+machine display+40=00000000
+w 40008040 00000000
+r 40008040
+machine display+44=ffffffff
+w 40008044 ffffffff
+r 40008044
+machine display+44=00000000
+w 40008044 00000000
+r 40008044
+machine display+48=ffffffff
+w 40008048 ffffffff
+r 40008048
+machine display+48=00000000
+w 40008048 00000000
+r 40008048
+machine display+4c=ffffffff
+w 4000804c ffffffff
+r 4000804c
+machine display+4c=00000000
+w 4000804c 00000000
+r 4000804c
+machine display+50=ffffffff
+w 40008050 ffffffff
+r 40008050
+machine display+50=00000000
+w 40008050 00000000
+r 40008050
+machine display+54=ffffffff
+w 40008054 ffffffff
+r 40008054
+machine display+54=00000000
+w 40008054 00000000
+r 40008054
+machine display+58=ffffffff
+w 40008058 ffffffff
+r 40008058
+machine display+58=00000000
+w 40008058 00000000
+r 40008058
+machine display+5c=ffffffff
+w 4000805c ffffffff
+r 4000805c
+machine display+5c=00000000
+w 4000805c 00000000
+r 4000805c
+machine display+60=ffffffff
+w 40008060 ffffffff
+r 40008060
+machine display+60=00000000
+w 40008060 00000000
+r 40008060
+machine display+64=ffffffff
+w 40008064 ffffffff
+r 40008064
+machine display+64=00000000
+w 40008064 00000000
+r 40008064
+machine display+68=ffffffff
+w 40008068 ffffffff
+r 40008068
+machine display+68=00000000
+w 40008068 00000000
+r 40008068
+machine display+6c=ffffffff
+w 4000806c ffffffff
+r 4000806c
+machine display+6c=00000000
+w 4000806c 00000000
+r 4000806c
+machine display+70=ffffffff
+w 40008070 ffffffff
+r 40008070
+machine display+70=00000000
+w 40008070 00000000
+r 40008070
+machine display+74=ffffffff
+w 40008074 ffffffff
+r 40008074
+machine display+74=00000000
+w 40008074 00000000
+r 40008074
+machine display+78=ffffffff
+w 40008078 ffffffff
+r 40008078
+machine display+78=00000000
+w 40008078 00000000
+r 40008078
+machine display+7c=ffffffff
+w 4000807c ffffffff
+r 4000807c
+machine display+7c=00000000
+w 4000807c 00000000
+r 4000807c
+machine extflash+00=ffffffff
+w 40010000 ffffffff
+r 40010000
+machine extflash+00=00000000
+w 40010000 00000000
+r 40010000
+machine extflash+04=ffffffff
+w 40010004 ffffffff
+r 40010004
+machine extflash+04=00000000
+w 40010004 00000000
+r 40010004
+machine extflash+08=ffffffff
+w 40010008 ffffffff
+r 40010008
+machine extflash+08=00000000
+w 40010008 00000000
+r 40010008
+machine extflash+0c=ffffffff
+w 4001000c ffffffff
+r 4001000c
+machine extflash+0c=00000000
+w 4001000c 00000000
+r 4001000c
+machine extflash+10=ffffffff
+w 40010010 ffffffff
+r 40010010
+machine extflash+10=00000000
+w 40010010 00000000
+r 40010010
+machine extflash+14=ffffffff
+w 40010014 ffffffff
+r 40010014
+machine extflash+14=00000000
+w 40010014 00000000
+r 40010014
+machine extflash+18=ffffffff
+w 40010018 ffffffff
+r 40010018
+machine extflash+18=00000000
+w 40010018 00000000
+r 40010018
+machine extflash+1c=ffffffff
+w 4001001c ffffffff
+r 4001001c
+machine extflash+1c=00000000
+w 4001001c 00000000
+r 4001001c
+machine extflash+20=ffffffff
+w 40010020 ffffffff
+r 40010020
+machine extflash+20=00000000
+w 40010020 00000000
+r 40010020
+machine extflash+24=ffffffff
+w 40010024 ffffffff
+r 40010024
+machine extflash+24=00000000
+w 40010024 00000000
+r 40010024
+machine extflash+28=ffffffff
+w 40010028 ffffffff
+r 40010028
+machine extflash+28=00000000
+w 40010028 00000000
+r 40010028
+machine extflash+2c=ffffffff
+w 4001002c ffffffff
+r 4001002c
+machine extflash+2c=00000000
+w 4001002c 00000000
+r 4001002c
+machine extflash+30=ffffffff
+w 40010030 ffffffff
+r 40010030
+machine extflash+30=00000000
+w 40010030 00000000
+r 40010030
+machine extflash+34=ffffffff
+w 40010034 ffffffff
+r 40010034
+machine extflash+34=00000000
+w 40010034 00000000
+r 40010034
+machine extflash+38=ffffffff
+w 40010038 ffffffff
+r 40010038
+machine extflash+38=00000000
+w 40010038 00000000
+r 40010038
+machine extflash+3c=ffffffff
+w 4001003c ffffffff
+r 4001003c
+machine extflash+3c=00000000
+w 4001003c 00000000
+r 4001003c
+machine touch+00=ffffffff
+w 40011000 ffffffff
+r 40011000
+machine touch+00=00000000
+w 40011000 00000000
+r 40011000
+machine touch+04=ffffffff
+w 40011004 ffffffff
+r 40011004
+machine touch+04=00000000
+w 40011004 00000000
+r 40011004
+machine touch+08=ffffffff
+w 40011008 ffffffff
+r 40011008
+machine touch+08=00000000
+w 40011008 00000000
+r 40011008
+machine touch+0c=ffffffff
+w 4001100c ffffffff
+r 4001100c
+machine touch+0c=00000000
+w 4001100c 00000000
+r 4001100c
+machine touch+10=ffffffff
+w 40011010 ffffffff
+r 40011010
+machine touch+10=00000000
+w 40011010 00000000
+r 40011010
+machine touch+14=ffffffff
+w 40011014 ffffffff
+r 40011014
+machine touch+14=00000000
+w 40011014 00000000
+r 40011014
+machine touch+18=ffffffff
+w 40011018 ffffffff
+r 40011018
+machine touch+18=00000000
+w 40011018 00000000
+r 40011018
+machine touch+1c=ffffffff
+w 4001101c ffffffff
+r 4001101c
+machine touch+1c=00000000
+w 4001101c 00000000
+r 4001101c
+machine touch+20=ffffffff
+w 40011020 ffffffff
+r 40011020
+machine touch+20=00000000
+w 40011020 00000000
+r 40011020
+machine touch+24=ffffffff
+w 40011024 ffffffff
+r 40011024
+machine touch+24=00000000
+w 40011024 00000000
+r 40011024
+machine touch+28=ffffffff
+w 40011028 ffffffff
+r 40011028
+machine touch+28=00000000
+w 40011028 00000000
+r 40011028
+machine touch+2c=ffffffff
+w 4001102c ffffffff
+r 4001102c
+machine touch+2c=00000000
+w 4001102c 00000000
+r 4001102c
+machine touch+30=ffffffff
+w 40011030 ffffffff
+r 40011030
+machine touch+30=00000000
+w 40011030 00000000
+r 40011030
+machine touch+34=ffffffff
+w 40011034 ffffffff
+r 40011034
+machine touch+34=00000000
+w 40011034 00000000
+r 40011034
+machine touch+38=ffffffff
+w 40011038 ffffffff
+r 40011038
+machine touch+38=00000000
+w 40011038 00000000
+r 40011038
+machine touch+3c=ffffffff
+w 4001103c ffffffff
+r 4001103c
+machine touch+3c=00000000
+w 4001103c 00000000
+r 4001103c
+machine audio+00=ffffffff
+w 40012000 ffffffff
+r 40012000
+machine audio+00=00000000
+w 40012000 00000000
+r 40012000
+machine audio+04=ffffffff
+w 40012004 ffffffff
+r 40012004
+machine audio+04=00000000
+w 40012004 00000000
+r 40012004
+machine audio+08=ffffffff
+w 40012008 ffffffff
+r 40012008
+machine audio+08=00000000
+w 40012008 00000000
+r 40012008
+machine audio+0c=ffffffff
+w 4001200c ffffffff
+r 4001200c
+machine audio+0c=00000000
+w 4001200c 00000000
+r 4001200c
+machine audio+10=ffffffff
+w 40012010 ffffffff
+r 40012010
+machine audio+10=00000000
+w 40012010 00000000
+r 40012010
+machine audio+14=ffffffff
+w 40012014 ffffffff
+r 40012014
+machine audio+14=00000000
+w 40012014 00000000
+r 40012014
+machine audio+18=ffffffff
+w 40012018 ffffffff
+r 40012018
+machine audio+18=00000000
+w 40012018 00000000
+r 40012018
+machine audio+1c=ffffffff
+w 4001201c ffffffff
+r 4001201c
+machine audio+1c=00000000
+w 4001201c 00000000
+r 4001201c
+machine audio+20=ffffffff
+w 40012020 ffffffff
+r 40012020
+machine audio+20=00000000
+w 40012020 00000000
+r 40012020
+machine audio+24=ffffffff
+w 40012024 ffffffff
+r 40012024
+machine audio+24=00000000
+w 40012024 00000000
+r 40012024
+machine audio+28=ffffffff
+w 40012028 ffffffff
+r 40012028
+machine audio+28=00000000
+w 40012028 00000000
+r 40012028
+machine audio+2c=ffffffff
+w 4001202c ffffffff
+r 4001202c
+machine audio+2c=00000000
+w 4001202c 00000000
+r 4001202c
+machine audio+30=ffffffff
+w 40012030 ffffffff
+r 40012030
+machine audio+30=00000000
+w 40012030 00000000
+r 40012030
+machine audio+34=ffffffff
+w 40012034 ffffffff
+r 40012034
+machine audio+34=00000000
+w 40012034 00000000
+r 40012034
+machine audio+38=ffffffff
+w 40012038 ffffffff
+r 40012038
+machine audio+38=00000000
+w 40012038 00000000
+r 40012038
+machine audio+3c=ffffffff
+w 4001203c ffffffff
+r 4001203c
+machine audio+3c=00000000
+w 4001203c 00000000
+r 4001203c
+machine audio+40=ffffffff
+w 40012040 ffffffff
+r 40012040
+machine audio+40=00000000
+w 40012040 00000000
+r 40012040
+machine audio+44=ffffffff
+w 40012044 ffffffff
+r 40012044
+machine audio+44=00000000
+w 40012044 00000000
+r 40012044
+machine audio+48=ffffffff
+w 40012048 ffffffff
+r 40012048
+machine audio+48=00000000
+w 40012048 00000000
+r 40012048
+machine audio+4c=ffffffff
+w 4001204c ffffffff
+r 4001204c
+machine audio+4c=00000000
+w 4001204c 00000000
+r 4001204c
+machine audio+50=ffffffff
+w 40012050 ffffffff
+r 40012050
+machine audio+50=00000000
+w 40012050 00000000
+r 40012050
+machine audio+54=ffffffff
+w 40012054 ffffffff
+r 40012054
+machine audio+54=00000000
+w 40012054 00000000
+r 40012054
+machine audio+58=ffffffff
+w 40012058 ffffffff
+r 40012058
+machine audio+58=00000000
+w 40012058 00000000
+r 40012058
+machine audio+5c=ffffffff
+w 4001205c ffffffff
+r 4001205c
+machine audio+5c=00000000
+w 4001205c 00000000
+r 4001205c
+machine audio+60=ffffffff
+w 40012060 ffffffff
+r 40012060
+machine audio+60=00000000
+w 40012060 00000000
+r 40012060
+machine audio+64=ffffffff
+w 40012064 ffffffff
+r 40012064
+machine audio+64=00000000
+w 40012064 00000000
+r 40012064
+machine audio+68=ffffffff
+w 40012068 ffffffff
+r 40012068
+machine audio+68=00000000
+w 40012068 00000000
+r 40012068
+machine audio+6c=ffffffff
+w 4001206c ffffffff
+r 4001206c
+machine audio+6c=00000000
+w 4001206c 00000000
+r 4001206c
+machine audio+70=ffffffff
+w 40012070 ffffffff
+r 40012070
+machine audio+70=00000000
+w 40012070 00000000
+r 40012070
+machine audio+74=ffffffff
+w 40012074 ffffffff
+r 40012074
+machine audio+74=00000000
+w 40012074 00000000
+r 40012074
+machine audio+78=ffffffff
+w 40012078 ffffffff
+r 40012078
+machine audio+78=00000000
+w 40012078 00000000
+r 40012078
+machine audio+7c=ffffffff
+w 4001207c ffffffff
+r 4001207c
+machine audio+7c=00000000
+w 4001207c 00000000
+r 4001207c
+machine watchdog+00=ffffffff
+w 40013000 ffffffff
+r 40013000
+machine watchdog+00=00000000
+w 40013000 00000000
+r 40013000
+machine watchdog+04=ffffffff
+w 40013004 ffffffff
+r 40013004
+machine watchdog+04=00000000
+w 40013004 00000000
+r 40013004
+machine watchdog+0c=ffffffff
+w 4001300c ffffffff
+r 4001300c
+machine watchdog+0c=00000000
+w 4001300c 00000000
+r 4001300c
+machine watchdog+10=ffffffff
+w 40013010 ffffffff
+r 40013010
+machine watchdog+10=00000000
+w 40013010 00000000
+r 40013010
+machine watchdog+14=ffffffff
+w 40013014 ffffffff
+r 40013014
+machine watchdog+14=00000000
+w 40013014 00000000
+r 40013014
+machine watchdog+18=ffffffff
+w 40013018 ffffffff
+r 40013018
+machine watchdog+18=00000000
+w 40013018 00000000
+r 40013018
+machine watchdog+1c=ffffffff
+w 4001301c ffffffff
+r 4001301c
+machine watchdog+1c=00000000
+w 4001301c 00000000
+r 4001301c
+machine uart3+04=ffffffff
+w 40014004 ffffffff
+r 40014004
+machine uart3+04=00000000
+w 40014004 00000000
+r 40014004
+machine uart3+08=ffffffff
+w 40014008 ffffffff
+r 40014008
+machine uart3+08=00000000
+w 40014008 00000000
+r 40014008
+machine uart3+0c=ffffffff
+w 4001400c ffffffff
+r 4001400c
+machine uart3+0c=00000000
+w 4001400c 00000000
+r 4001400c
+machine uart3+10=ffffffff
+w 40014010 ffffffff
+r 40014010
+machine uart3+10=00000000
+w 40014010 00000000
+r 40014010
+machine uart3+14=ffffffff
+w 40014014 ffffffff
+r 40014014
+machine uart3+14=00000000
+w 40014014 00000000
+r 40014014
+machine uart3+18=ffffffff
+w 40014018 ffffffff
+r 40014018
+machine uart3+18=00000000
+w 40014018 00000000
+r 40014018
+machine uart3+1c=ffffffff
+w 4001401c ffffffff
+r 4001401c
+machine uart3+1c=00000000
+w 4001401c 00000000
+r 4001401c
+machine scs e000e010=ffffffff
+w e000e010 ffffffff
+r e000e010
+machine scs e000e010=00000000
+w e000e010 00000000
+r e000e010
+machine scs e000e014=ffffffff
+w e000e014 ffffffff
+r e000e014
+machine scs e000e014=00000000
+w e000e014 00000000
+r e000e014
+machine scs e000e100=ffffffff
+w e000e100 ffffffff
+r e000e100
+machine scs e000e100=00000000
+w e000e100 00000000
+r e000e100
+machine scs e000e104=ffffffff
+w e000e104 ffffffff
+r e000e104
+machine scs e000e104=00000000
+w e000e104 00000000
+r e000e104
+machine scs e000e108=ffffffff
+w e000e108 ffffffff
+r e000e108
+machine scs e000e108=00000000
+w e000e108 00000000
+r e000e108
+machine scs e000e400=ffffffff
+w e000e400 ffffffff
+r e000e400
+machine scs e000e400=00000000
+w e000e400 00000000
+r e000e400
+machine scs e000e42c=ffffffff
+w e000e42c ffffffff
+r e000e42c
+machine scs e000e42c=00000000
+w e000e42c 00000000
+r e000e42c
+machine scs e000e430=ffffffff
+w e000e430 ffffffff
+r e000e430
+machine scs e000e430=00000000
+w e000e430 00000000
+r e000e430
+machine scs e000ed08=ffffffff
+w e000ed08 ffffffff
+r e000ed08
+machine scs e000ed08=00000000
+w e000ed08 00000000
+r e000ed08
+machine scs e000ed10=ffffffff
+w e000ed10 ffffffff
+r e000ed10
+machine scs e000ed10=00000000
+w e000ed10 00000000
+r e000ed10
+machine scs e000ed14=ffffffff
+w e000ed14 ffffffff
+r e000ed14
+machine scs e000ed14=00000000
+w e000ed14 00000000
+r e000ed14
+machine scs e000ed18=ffffffff
+w e000ed18 ffffffff
+r e000ed18
+machine scs e000ed18=00000000
+w e000ed18 00000000
+r e000ed18
+machine scs e000ed1c=ffffffff
+w e000ed1c ffffffff
+r e000ed1c
+machine scs e000ed1c=00000000
+w e000ed1c 00000000
+r e000ed1c
+machine scs e000ed20=ffffffff
+w e000ed20 ffffffff
+r e000ed20
+machine scs e000ed20=00000000
+w e000ed20 00000000
+r e000ed20
+machine scs e000ed24=ffffffff
+w e000ed24 ffffffff
+r e000ed24
+machine scs e000ed24=00000000
+w e000ed24 00000000
+r e000ed24
+machine scs e000ed88=ffffffff
+w e000ed88 ffffffff
+r e000ed88
+machine scs e000ed88=00000000
+w e000ed88 00000000
+r e000ed88
+machine scs e000ed8c=ffffffff
+w e000ed8c ffffffff
+r e000ed8c
+machine scs e000ed8c=00000000
+w e000ed8c 00000000
+r e000ed8c
+machine scs e000ed94=ffffffff
+w e000ed94 ffffffff
+r e000ed94
+machine scs e000ed94=00000000
+w e000ed94 00000000
+r e000ed94
+machine scs e000ed98=ffffffff
+w e000ed98 ffffffff
+r e000ed98
+machine scs e000ed98=00000000
+w e000ed98 00000000
+r e000ed98
+machine scs e000ed9c=ffffffff
+w e000ed9c ffffffff
+r e000ed9c
+machine scs e000ed9c=00000000
+w e000ed9c 00000000
+r e000ed9c
+machine scs e000eda0=ffffffff
+w e000eda0 ffffffff
+r e000eda0
+machine scs e000eda0=00000000
+w e000eda0 00000000
+r e000eda0
+machine scs e000edc0=ffffffff
+w e000edc0 ffffffff
+r e000edc0
+machine scs e000edc0=00000000
+w e000edc0 00000000
+r e000edc0
+machine scs e000edc4=ffffffff
+w e000edc4 ffffffff
+r e000edc4
+machine scs e000edc4=00000000
+w e000edc4 00000000
+r e000edc4
+machine scs e000edd0=ffffffff
+w e000edd0 ffffffff
+r e000edd0
+machine scs e000edd0=00000000
+w e000edd0 00000000
+r e000edd0
+machine scs e000edd8=ffffffff
+w e000edd8 ffffffff
+r e000edd8
+machine scs e000edd8=00000000
+w e000edd8 00000000
+r e000edd8
+machine scs e000eddc=ffffffff
+w e000eddc ffffffff
+r e000eddc
+machine scs e000eddc=00000000
+w e000eddc 00000000
+r e000eddc
+machine scs e000ede0=ffffffff
+w e000ede0 ffffffff
+r e000ede0
+machine scs e000ede0=00000000
+w e000ede0 00000000
+r e000ede0
+machine scs e000edfc=ffffffff
+w e000edfc ffffffff
+r e000edfc
+machine scs e000edfc=00000000
+w e000edfc 00000000
+r e000edfc
+machine scs e000ef34=ffffffff
+w e000ef34 ffffffff
+r e000ef34
+machine scs e000ef34=00000000
+w e000ef34 00000000
+r e000ef34
+machine scs e000ef38=ffffffff
+w e000ef38 ffffffff
+r e000ef38
+machine scs e000ef38=00000000
+w e000ef38 00000000
+r e000ef38
+machine scs e000ef3c=ffffffff
+w e000ef3c ffffffff
+r e000ef3c
+machine scs e000ef3c=00000000
+w e000ef3c 00000000
+r e000ef3c
+
+# The display, as its driver sets a Round 2's up — and what it refuses.
+machine display geometry
+w 40008008 104
+r 40008008
+w 4000800c 104
+r 4000800c
+w 40008010 8
+r 40008010
+w 40008030 104
+r 40008030
+w 40008014 1
+r 40008014
+w 40008400 04030201
+r 40008400
+w 400085fc 44332211
+r 400085fc
+w 40008600 ffffffff
+r 40008600
+w 40008800 ffffffff
+r 40008800
+w 40008bfc 12345678
+r 40008bfc
+w 40008c00 ffffffff
+r 40008c00
+w 40008000 1
+r 40008000
+r 4000801c
+w 40008000 3
+r 40008000
+r 4000801c
+w 4000801c 1
+r 4000801c
+w 40008020 1
+w 40008000 3
+r 4000801c
+r 40008020
+w 40008018 1b4
+r 40008018
+w 40008024 180
+r 40008024
+machine display widths
+w 40008008 1
+r 40008008
+w 40008008 90
+r 40008008
+w 40008008 400
+r 40008008
+w 40008008 401
+r 40008008
+w 40008008 800
+r 40008008
+w 40008008 801
+r 40008008
+w 40008008 1000
+r 40008008
+w 40008008 10000
+r 40008008
+r 40008030
+machine display heights
+w 4000800c 1
+r 4000800c
+w 4000800c 400
+r 4000800c
+w 4000800c 401
+r 4000800c
+w 4000800c 800
+r 4000800c
+w 4000800c 801
+r 4000800c
+w 4000800c 1000
+r 4000800c
+machine display formats
+w 40008010 0
+r 40008010
+w 40008010 1
+r 40008010
+w 40008010 2
+r 40008010
+w 40008010 3
+r 40008010
+w 40008010 4
+r 40008010
+w 40008010 5
+r 40008010
+w 40008010 6
+r 40008010
+w 40008010 7
+r 40008010
+w 40008010 9
+r 40008010
+w 40008010 a
+r 40008010
+w 40008010 b
+r 40008010
+w 40008010 f
+r 40008010
+w 40008010 10
+r 40008010
+w 40008010 11
+r 40008010
+w 40008010 12
+r 40008010
+w 40008010 18
+r 40008010
+w 40008010 19
+r 40008010
+w 40008010 20
+r 40008010
+w 40008010 21
+r 40008010
+w 40008010 108
+r 40008010
+r 40008030
+machine display pitches
+r 40008030
+w 40008030 c7
+r 40008030
+w 40008030 c9
+r 40008030
+w 40008030 190
+r 40008030
+w 40008030 1
+r 40008030
+w 40008030 10000
+r 40008030
+w 40008030 100000
+r 40008030
+w 40008010 20
+r 40008030
+w 40008030 c8
+r 40008030
+w 40008030 320
+r 40008030
+w 40008008 104
+r 40008030
+machine display flags
+w 40008014 1
+r 40008014
+w 40008014 2
+r 40008014
+w 40008014 3
+r 40008014
+w 40008014 0
+r 40008014
+
+# The clock.
+machine rtc
+w 40005000 0
+r 40005000
+w 40005004 1
+r 40005004
+w 40005000 64
+r 40005000
+r 40005004
+w 40005008 12345678
+r 40005008
+w 4000500c 1
+r 4000500c
+w 4000500c 0
+r 4000500c
+r 40005010
+w 40005010 5
+r 40005010
+
+# System control: the reset latch is cleared by ones.
+machine sysctrl
+r 40007014
+w 40007014 6
+r 40007014
+w 40007014 1
+r 40007014
+w 40007018 12345678
+r 40007018
+
+# The buttons, with none pressed.
+machine gpio
+r 40006000
+w 40006000 f
+r 40006000
+w 40006004 f
+r 40006004
+w 4000600c ffffffff
+r 4000600c
+w 40006008 3
+r 40006008
+
+# The touchscreen, with no finger on it.
+machine touch
+w 40011000 1
+r 40011000
+w 40011004 55
+r 40011004
+w 40011008 66
+r 40011008
+w 4001100c 3
+r 4001100c
+w 40011010 1
+r 40011010
+
+# The external flash: its registers, and its memory written as memory.
+machine extflash
+r 10001000
+w 10001000 0000ffff
+r 10001000
+w 10001000 ffff0000
+r 10001000
+w 10001000 12345678
+r 10001000
+w 40010004 10001000
+r 40010004
+w 40010000 1
+r 40010000
+r 40010008
+r 10001000
+w 10010000 0
+w 10001000 0
+w 40010004 10001234
+w 40010000 2
+r 10001000
+r 10010000
+w 10010000 0
+w 40010004 10010004
+w 40010000 1
+r 10010000
+w 10010000 0
+w 40010004 10010004
+w 40010000 3
+r 10010000
+r 40010000
+w 40010004 20000000
+w 40010000 1
+r 40010004
+w 40010004 12000000
+w 40010000 1
+r 40010008
+w 40010018 4
+r 40010018
+w 4001001c 10001000
+r 4001001c
+r 4001000c
+r 40010010
+
+# The speaker.
+machine audio
+r 40012014
+r 40012018
+w 40012000 1
+r 40012000
+r 40012004
+r 40012014
+r 40012018
+w 4001200c 1234
+r 40012018
+w 4001200c 1234
+w 4001200c 1234
+r 40012018
+r 4001200c
+w 40012010 1
+r 40012014
+w 40012014 1
+r 40012014
+w 40012008 1f40
+r 40012008
+w 40012008 3039
+r 40012008
+w 40012008 1
+r 40012008
+w 4001201c 32
+r 4001201c
+w 4001201c 65
+r 4001201c
+w 4001201c 64
+r 4001201c
+w 40012000 0
+r 40012018
+r 40012014
+
+# The watchdog: locked or not, loaded, and left stopped.
+machine watchdog
+r 40013c00
+w 40013000 3e8
+r 40013000
+r 40013004
+w 40013c00 1
+r 40013c00
+w 40013000 7d0
+r 40013000
+w 40013c00 1acce551
+r 40013c00
+w 40013000 bb8
+r 40013000
+r 40013004
+r 40013010
+r 40013014
+w 4001300c 1
+r 40013004
+r 40013f00
+w 40013f00 1
+r 40013f00
+r 40013f04
+
+# A UART: enables, and what is pending after a byte is sent.
+machine uart
+w 40002008 2
+r 40002008
+r 4000200c
+w 40002000 41
+r 4000200c
+r 40002004
+w 4000200c 1
+r 4000200c
+w 40002008 1
+r 40002008
+w 40002008 3
+r 4000200c
+
+# The timers Pebble OS leaves alone.
+machine timer
+w 40003000 3e8
+r 40003000
+r 40003004
+w 40003010 7d0
+r 40003010
+r 40003004
+w 40003008 1
+r 40003008
+r 40003004
+r 4000300c
+w 40003008 7
+r 40003004
+r 4000300c
+w 4000300c 1
+r 4000300c
+w 40003004 5
+r 40003004
+
+# The core: priority grouping, the MPU's region number, the vector table.
+machine scs
+w e000ed0c 05fa0700
+r e000ed0c
+w e000ed0c 00000300
+r e000ed0c
+w e000ed98 f
+r e000ed98
+w e000ed98 10
+r e000ed98
+w e000ed98 7
+r e000ed98
+w e000ed9c 20000015
+r e000ed9c
+w e000eda0 2000ffe1
+r e000eda0
+w e000ed98 0
+r e000ed9c
+w e000ed08 00000100
+r e000ed08
+w e000e200 1
+r e000e200
+r e000ed04
+w e000e280 1
+r e000e200
+w e000ed04 10000000
+r e000ed04
+w e000ed04 08000000
+r e000ed04
+w e000ed04 04000000
+r e000ed04
+w e000ed04 02000000
+r e000ed04
+w e000e100 ffffffff
+r e000e100
+w e000e104 ffffffff
+r e000e104
+w e000e108 ffffffff
+r e000e108
+w e000e180 5
+r e000e100
+
+# The display takes a shape up when it is turned on: whole, or not at all.
+machine display enabled
+w 40008008 104
+w 4000800c 104
+w 40008010 8
+w 40008030 104
+w 40008014 1
+w 40008400 04030201
+w 400085fc 44332211
+w 40008800 00ff00ff
+w 40008000 1
+r 40008000
+r 40008008
+r 4000800c
+r 40008010
+r 40008030
+r 40008014
+r 40008400
+r 400085fc
+r 40008800
+r 4000801c
+w 40008008 90
+r 40008008
+w 40008000 1
+r 40008008
+r 40008030
+w 40008000 0
+r 40008008
+w 40008008 c8
+w 40008000 0
+r 40008008
+w 40008000 1
+r 40008008
+r 40008030
+w 40008400 0a0b0c0d
+r 40008400
+w 40008000 3
+r 40008000
+r 4000801c
+r 40008400
+machine display width alone
+w 40008008 104
+w 40008000 1
+r 40008008
+r 40008030
+machine display pitch short
+w 40008008 104
+w 40008030 c8
+w 40008000 1
+r 40008008
+r 40008030
+machine display pitch long
+w 40008030 190
+w 40008000 1
+r 40008008
+r 40008030
+machine display zero wide
+w 40008008 0
+w 40008000 1
+r 40008008
+machine display too big
+w 40008008 1000
+w 4000800c 1000
+w 40008030 1000
+w 40008000 1
+r 40008008
+r 4000800c
+r 40008030
+machine display 1024
+w 40008008 400
+w 4000800c 400
+w 40008030 400
+w 40008000 1
+r 40008008
+r 4000800c
+r 40008030
+machine display 2048 by 2048
+w 40008008 800
+w 4000800c 800
+w 40008030 800
+w 40008000 1
+r 40008008
+r 4000800c
+r 40008030
+machine display 2049 wide
+w 40008008 801
+w 40008030 801
+w 40008000 1
+r 40008008
+r 40008030
+machine display format 0
+w 40008010 0
+w 40008000 1
+r 40008010
+machine display format 1
+w 40008010 1
+w 40008030 19
+w 40008000 1
+r 40008010
+r 40008030
+machine display format 1 pitch kept
+w 40008010 1
+w 40008000 1
+r 40008010
+r 40008030
+machine display format 2
+w 40008010 2
+w 40008000 1
+r 40008010
+machine display format 3
+w 40008010 3
+w 40008000 1
+r 40008010
+machine display format 4
+w 40008010 4
+w 40008000 1
+r 40008010
+machine display format 5
+w 40008010 5
+w 40008000 1
+r 40008010
+machine display format 9
+w 40008010 9
+w 40008000 1
+r 40008010
+machine display format a
+w 40008010 a
+w 40008000 1
+r 40008010
+machine display format b
+w 40008010 b
+w 40008000 1
+r 40008010
+machine display format 10
+w 40008010 10
+w 40008030 190
+w 40008000 1
+r 40008010
+r 40008030
+machine display format 10 pitch kept
+w 40008010 10
+w 40008000 1
+r 40008010
+r 40008030
+machine display format 11
+w 40008010 11
+w 40008030 190
+w 40008000 1
+r 40008010
+machine display format 12
+w 40008010 12
+w 40008030 190
+w 40008000 1
+r 40008010
+machine display format 18
+w 40008010 18
+w 40008030 258
+w 40008000 1
+r 40008010
+machine display format 20
+w 40008010 20
+w 40008030 320
+w 40008000 1
+r 40008010
+r 40008030
+machine display format 21
+w 40008010 21
+w 40008030 320
+w 40008000 1
+r 40008010
+machine display flags 3
+w 40008014 3
+w 40008000 1
+r 40008014
+machine display flags 2
+w 40008014 2
+w 40008000 1
+r 40008014
+machine display update while off
+w 40008000 2
+r 40008000
+r 4000801c
+machine display interrupt
+w 40008020 1
+w 40008000 3
+r 4000801c
+r e000e200
+w 4000801c 1
+r 4000801c
+r e000e200
+machine display 1025 wide
+w 40008008 401
+w 40008030 401
+w 40008000 1
+r 40008008
+machine display 1025 high
+w 4000800c 401
+w 40008000 1
+r 4000800c
+machine display 1024 by 1 pitch huge
+w 40008008 400
+w 4000800c 1
+w 40008030 400000
+w 40008000 1
+r 40008008
+r 40008030
+machine display pitch past the framebuffer
+w 40008030 10000
+w 40008000 1
+r 40008030
+machine display pitch just in the framebuffer
+w 40008030 47dc
+w 40008000 1
+r 40008030
+machine display pitch just past the framebuffer
+w 40008030 47dd
+w 40008000 1
+r 40008030
+machine display bad format with good size
+w 40008008 104
+w 4000800c 104
+w 40008030 104
+w 40008010 5
+w 40008014 1
+w 40008000 1
+r 40008008
+r 4000800c
+r 40008030
+r 40008010
+r 40008014
+machine display bad size with new flags and mask
+w 40008008 0
+w 40008014 1
+w 40008400 01020304
+w 40008000 1
+r 40008014
+r 40008400
+machine display 1 by 1
+w 40008008 1
+w 4000800c 1
+w 40008030 1
+w 40008000 1
+r 40008008
+r 4000800c
+r 40008030
+machine display height 2 mask
+w 4000800c 2
+w 40008400 ffffffff
+w 40008000 1
+r 4000800c
+r 40008400
+machine display palette while on
+w 40008000 1
+w 40008800 01abcdef
+r 40008800
+w 40008018 7f
+r 40008018
+machine display 32 bit 1024 square
+w 40008008 400
+w 4000800c 400
+w 40008010 20
+w 40008030 1000
+w 40008000 1
+r 40008008
+r 40008010
+
+# The clock's sixteen backup registers, and what is either side of them.
+machine rtc backup
+r 40005040
+w 40005040 12345678
+r 40005040
+w 4000507c 9abcdef0
+r 4000507c
+w 40005080 ffffffff
+r 40005080
+w 4000503c ffffffff
+r 4000503c
+r 40005044
+
+# The Security Attribution Unit's eight regions, which nothing uses.
+machine sau
+w e000edd8 7
+r e000edd8
+w e000eddc ffffffff
+r e000eddc
+w e000ede0 ffffffff
+r e000ede0
+w e000edd8 8
+r e000edd8
+w e000edd8 0
+r e000eddc
+r e000ede0
+
+# A timer, with time standing still: started, stopped, loaded, acknowledged.
+machine timer still
+w 40003000 f0000000
+w 40003008 1
+r 40003004
+w 40003000 1000
+r 40003004
+w 40003008 0
+r 40003004
+r 40003008
+w 40003008 5
+r 40003008
+r 40003004
+w 40003008 2
+r 40003004
+r 4000300c

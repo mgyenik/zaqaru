@@ -206,7 +206,7 @@ def main():
             print(f"Demo build failed (exit {status}); stopping server.", file=sys.stderr)
             return 1
         ready.set()
-        print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris and Doom with the page's demo picker.", flush=True)
+        print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom and the Pebble Round 2 with the page's demo picker.", flush=True)
         threading.Event().wait()
     except KeyboardInterrupt:
         return 0
