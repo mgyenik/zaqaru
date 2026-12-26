@@ -601,7 +601,7 @@ export class MemoryView {
     for (const ram of this.rams ?? []) {
       const from = Math.max(base, ram.base);
       const to = Math.min(end, ram.base + ram.length);
-      for (let c = Math.floor((from - ram.base) / CELL); c * CELL + ram.base < to; c++) last = Math.max(last, ram.stamps[c]);
+      for (let c = Math.floor((from - ram.base) / ram.cell); c * ram.cell + ram.base < to; c++) last = Math.max(last, ram.stamps[c]);
     }
     return last;
   }
@@ -1156,12 +1156,14 @@ export class MemoryView {
   zoomFor(ram, rect, cell) {
     const picture = this.rams?.[ram];
     if (!picture || rect.w < 1 || rect.h < 1) return null;
-    ({ rect, cell } = refine(rect, cell, ZOOM_CELLS));
+    // No coarser than the RAM's own picture, whose cells — on a board with
+    // megabytes of RAM — are larger than [`CELL`].
+    ({ rect, cell } = refine(rect, cell, ZOOM_CELLS, picture.cell));
     let view = this.layoutOf(picture, cell);
     let run = runOf(view, rect);
     // The run of memory a box takes in may be longer than the box: kept
     // within what one read answers at this grain, coarser if need be.
-    while (run && run.last - run.first + 1 > ZOOM_CELLS && cell < CELL) {
+    while (run && run.last - run.first + 1 > ZOOM_CELLS && cell < picture.cell) {
       ({ rect, cell } = coarser(rect, cell));
       view = this.layoutOf(picture, cell);
       run = runOf(view, rect);

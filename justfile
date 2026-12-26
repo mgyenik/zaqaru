@@ -5,7 +5,7 @@ set positional-arguments
 default:
     @just --list
 
-# Serve every demo; on a change, rebuild what it affects and reload the page.
+# Serve every demo; on a change, rebuild what it affects and reload the page. `just dev pebble` builds only that one.
 dev *args:
     sh scripts/dev.sh watch "$@"
 

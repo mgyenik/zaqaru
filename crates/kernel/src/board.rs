@@ -101,11 +101,17 @@ pub const MEMORY_SERVED: u32 = 4096;
 /// made larger, if they must be, to keep within it.
 pub const CELLS_SERVED: usize = 65536;
 
-/// The cell size, a multiple of 4, that covers `bytes` in at most
-/// [`CELLS_SERVED`] cells, and is no smaller than `asked`.
+/// The cell size that covers `bytes` in at most [`CELLS_SERVED`] cells,
+/// and is no smaller than `asked`: a word, or four times a size that will
+/// do — 4, 16, 64, 256 — so that a cell is always a square of four of the
+/// next size down, which is how the page zooms in on one.
 fn cell_for(asked: u32, bytes: usize) -> u32 {
-    let least = bytes.div_ceil(CELLS_SERVED).next_multiple_of(4) as u32;
-    (asked.clamp(4, 1 << 20) & !3).max(least)
+    let least = bytes.div_ceil(CELLS_SERVED) as u32;
+    let mut cell = 4;
+    while cell < asked.min(1 << 20) || cell < least {
+        cell *= 4;
+    }
+    cell
 }
 
 /// What Hubris's kernel fills a task's stack with when it starts the task.
@@ -2902,6 +2908,19 @@ mod tests {
         let watch = parse("chip pebble\nimage /pebble/firmware.elf\nextflash /pebble/flash.bin\n").unwrap();
         assert_eq!((watch.chip.as_str(), watch.extflash.as_deref()), ("pebble", Some("/pebble/flash.bin")));
         assert!(watch.leds.is_empty());
+    }
+
+    #[test]
+    fn a_cell_is_a_word_or_four_of_a_smaller_cell_however_much_memory_there_is() {
+        assert_eq!(cell_for(64, 512 * 1024), 64);
+        assert_eq!(cell_for(4, 1024), 4);
+        assert_eq!(cell_for(5, 1024), 16);
+        // A watch's RAM, its PSRAM and its framebuffer: 20.5 MiB is 313
+        // bytes a cell, and the next that quarters down to a word is 1024.
+        assert_eq!(cell_for(64, 20 * 1024 * 1024 + 512 * 1024), 1024);
+        // A run that fits at the size asked for is answered at it.
+        assert_eq!(cell_for(16, 16 * CELLS_SERVED), 16);
+        assert_eq!(cell_for(16, 16 * CELLS_SERVED + 1), 64);
     }
 
     #[test]

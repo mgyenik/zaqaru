@@ -34,16 +34,30 @@ RELOAD_SCRIPT = b"""if (window === window.top) {
 RELOAD_TAG = b'<script src="/__dev/reload.js"></script>'
 
 
+DEMO_NAMES = ("all", "django", "jupyter", "hubris", "doom", "pebble")
+
+
 def main():
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Serve the cached demo; build it when missing or stale.")
-    parser.add_argument("port", nargs="?", type=int, default=8000)
+    parser.add_argument("what", nargs="*", metavar="port | demo",
+                        help="the port to serve on (8000), and a demo to build alone, as --demo names one: `pebble`, `8001 pebble`")
     parser.add_argument("--rebuild", action="store_true", help="rebuild even when the demo is cached")
+    parser.add_argument("--demo", choices=DEMO_NAMES, default="all",
+                        help="build and check only this demo; the others are served as they were last built, however stale")
     parser.add_argument("--dev", action="store_true",
                         help="reload open pages when the server restarts, and have browsers revalidate every file")
     parser.add_argument("--port-file", type=Path,
                         help="serve on the port recorded here, and record the one served on")
     args = parser.parse_args()
+    args.port = 8000
+    for word in args.what:
+        if word.isdigit():
+            args.port = int(word)
+        elif word in DEMO_NAMES:
+            args.demo = word
+        else:
+            parser.error(f"`{word}` is neither a port nor a demo ({', '.join(DEMO_NAMES)})")
     # A restart (scripts/dev.sh watch) stops the server with SIGTERM; the
     # build it started must stop with it.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -180,13 +194,13 @@ def main():
     port = server.server_address[1]
     if args.port_file:
         args.port_file.write_text(f"{port}\n")
-    url = f"http://127.0.0.1:{port}/web/demos.html?demo=django"
+    url = f"http://127.0.0.1:{port}/web/demos.html?demo={'django' if args.demo == 'all' else args.demo}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"\nServing on port {port}\nOpen {url}", flush=True)
     print("Preparing demo assets; the page will reload when ready. Ctrl-C stops the server.\n", flush=True)
     build = None
     try:
-        command = ["sh", str(repo / "web/demo.sh"), "--demo", "all"]
+        command = ["sh", str(repo / "web/demo.sh"), "--demo", args.demo]
         if args.rebuild:
             command.append("--rebuild")
         build = subprocess.Popen(command, start_new_session=True,
@@ -206,7 +220,10 @@ def main():
             print(f"Demo build failed (exit {status}); stopping server.", file=sys.stderr)
             return 1
         ready.set()
-        print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom and the Pebble Round 2 with the page's demo picker.", flush=True)
+        if args.demo == "all":
+            print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom and the Pebble Round 2 with the page's demo picker.", flush=True)
+        else:
+            print(f"\nThe {args.demo} demo is ready: {url}\nThe other demos are served as they were last built.", flush=True)
         threading.Event().wait()
     except KeyboardInterrupt:
         return 0
