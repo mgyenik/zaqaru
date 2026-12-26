@@ -1805,6 +1805,8 @@ impl Sf32 {
         }
         self.crypto.run(mem);
         if self.bt.run(mem, now) {
+            // A bell's sender is who enables it: LCPU, for one to the host.
+            self.set_reg(Unit::Mailbox2, 0, self.reg(Unit::Mailbox2, 0) | 1);
             self.bells |= 1;
             moved = true;
         }
@@ -1859,20 +1861,15 @@ fn crc_width(cr: u32) -> u32 {
 fn crc_in(crc: u32, value: u32, cr: u32, poly: u32) -> u32 {
     let bytes = (cr >> 1 & 3) + 1;
     let width = crc_width(cr);
-    let mut data = match cr >> 5 & 3 {
+    let data = match cr >> 5 & 3 {
         0 => value,
         1 => u32::from_le_bytes(value.to_le_bytes().map(u8::reverse_bits)),
         2 => (value & 0xFFFF).reverse_bits() >> 16 | (value >> 16).reverse_bits() & 0xFFFF_0000,
         _ => value.reverse_bits(),
     };
-    // Reversed byte by byte, a word goes in as memory has it.
-    if cr >> 5 & 3 == 1 {
-        data = data.swap_bytes();
-    }
+    // A word goes in as memory has it, its lowest byte first.
+    let data = data.swap_bytes();
     let bits = 8 * bytes;
-    if bits < 32 {
-        data <<= 32 - bits;
-    }
     let (top, mask) = (1u32 << (width - 1), if width == 32 { u32::MAX } else { (1 << width) - 1 });
     let mut crc = crc & mask;
     for i in 0..bits {
@@ -1888,4 +1885,21 @@ fn crc_in(crc: u32, value: u32, cr: u32, poly: u32) -> u32 {
 
 fn crc_out(crc: u32, cr: u32) -> u32 {
     if cr & 1 << 7 != 0 { crc.reverse_bits() >> (32 - crc_width(cr)) } else { crc }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two sums PebbleOS checks the unit with before it trusts it.
+    #[test]
+    fn crc_unit_passes_the_firmwares_self_test() {
+        const POLY: u32 = 0x04C1_1DB7;
+        let sum = |init: u32, cr: u32, swap: bool| {
+            let words = b"0123456789abcdef".chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+            crc_out(words.fold(init, |crc, word| crc_in(crc, if swap { word.swap_bytes() } else { word }, cr, POLY)), cr)
+        };
+        assert_eq!(!sum(u32::MAX, 3 << 1 | 1 << 5 | 1 << 7, false), 0x68C4_F033);
+        assert_eq!(sum(u32::MAX, 3 << 1, true), 0x50B6_63C0);
+    }
 }
