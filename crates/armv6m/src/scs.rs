@@ -457,6 +457,14 @@ const MPU_HFNMIENA: u32 = 1 << 1;
 const MPU_PRIVDEFENA: u32 = 1 << 2;
 
 impl Mpu {
+    /// The one region of a PMSAv8 MPU that is on that `addr` is in, as TT
+    /// asks: none if it is in none, or in more than one.
+    pub fn region_v8(&self, addr: u32) -> Option<usize> {
+        let on = self.v8 && self.ctrl & MPU_ENABLE != 0;
+        let mut hits = (0..self.count).filter(|&n| on && self.regions[n].decide_v8(addr, Access::Read, true).is_some());
+        hits.next().filter(|_| hits.next().is_none())
+    }
+
     /// Whether an access is allowed. `negative_priority` is whether the
     /// processor is running at a negative priority — in HardFault or NMI,
     /// or with FAULTMASK set — where the MPU is off unless HFNMIENA says

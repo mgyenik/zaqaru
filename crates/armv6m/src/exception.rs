@@ -186,7 +186,7 @@ impl Machine {
         let signal = match n {
             // A supervisor call read as Hubris's, which is what runs on the
             // STM32s; Pebble OS's registers at one mean other things.
-            SVCALL if self.part.family != crate::part::Family::Pebble => {
+            SVCALL if !matches!(self.part.family, crate::part::Family::Pebble | crate::part::Family::Sf32) => {
                 crate::trace::Signal::Syscall { r11: asked.0, r4: asked.1, r5: asked.2 }
             }
             n => crate::trace::Signal::Exception { number: n as u16 },

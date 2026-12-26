@@ -132,6 +132,14 @@ impl Machine {
         }
     }
 
+    /// Whether `addr` is one of the debug registers software has for its own
+    /// use as much as a debugger does: DEMCR, and the DWT's cycle counter
+    /// and its control, which ARMv7-M and ARMv8-M have.
+    #[inline(always)]
+    fn traced(&self, addr: u32, size: u32) -> bool {
+        addr >= 0xE000_0000 && size == 4 && matches!(addr, 0xE000_1000 | 0xE000_1004 | 0xE000_EDFC) && self.core.v7()
+    }
+
     pub(crate) fn load(&mut self, addr: u32, size: u32) -> Result<u32, Fault> {
         if addr & (size - 1) != 0 {
             return Err(Fault::Unaligned { addr });
@@ -150,7 +158,10 @@ impl Machine {
         {
             self.spin.clean = false;
         }
-        let value = self.bus.read(addr, size).map_err(|_| Fault::Bus { addr })?;
+        let value = match self.traced(addr, size) {
+            true => self.debug_register(addr, false).unwrap_or(0),
+            false => self.bus.read(addr, size).map_err(|_| Fault::Bus { addr })?,
+        };
         // A pop may have started something timed — an I2C controller
         // reading its next byte once RXDR is read — so what is due next is
         // worked out again, as after a store; a busy wait polling for it
@@ -218,7 +229,11 @@ impl Machine {
         self.stores += 1;
         self.bus.writer = self.cpu.pc;
         self.bus.caller = self.cpu.r[14];
-        self.bus.write(addr, size, value).map_err(|_| Fault::Bus { addr })?;
+        if self.traced(addr, size) {
+            self.set_debug_register(addr, value);
+        } else {
+            self.bus.write(addr, size, value).map_err(|_| Fault::Bus { addr })?;
+        }
         if self.provenance.is_some() {
             let source = self.store_source(value, size);
             let (read, pc, time) = (self.cpu.watch.reads.get(), self.cpu.pc, self.time);

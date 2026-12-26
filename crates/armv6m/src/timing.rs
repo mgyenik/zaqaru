@@ -92,7 +92,9 @@ impl Timing {
             }
             // An emulated machine has no wait states: an instruction is a
             // cycle, and its exceptions cost what a Cortex-M33's do.
-            Family::Pebble => Timing {
+            // The SF32LB52's flash and PSRAM have caches in front of them,
+            // whose misses are not counted: it runs as if it always hit.
+            Family::Pebble | Family::Sf32 => Timing {
                 access: 0,
                 apb: [0; 4],
                 ahb: 0,

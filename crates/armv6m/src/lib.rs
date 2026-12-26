@@ -67,6 +67,7 @@ pub mod phone;
 pub mod provenance;
 pub mod quadspi;
 pub mod scs;
+pub mod sf32;
 pub mod spi_h7;
 pub mod state;
 pub mod stm32g0;
@@ -359,13 +360,13 @@ impl Machine {
             tick_due: u64::MAX,
             granted: Box::new([[Grant::NONE; GRANTS]; 3]),
         };
-        machine.bus.scs.boot = part.boot();
         machine.bus.scs.irq_lines = match part.family {
             part::Family::G0 => 32,
             // 150 lines, as ICTR counts them.
             part::Family::H7 => 160,
             // Thirteen lines, as ICTR counts them.
             part::Family::Pebble => 32,
+            part::Family::Sf32 => sf32::IRQ_LINES,
         };
         machine.period = clock::Clocks::period(machine.bus.soc.clocks().core);
         machine.reset_core()?;
@@ -407,7 +408,7 @@ impl Machine {
         let acr = match &self.bus.soc {
             bus::Soc::G0(soc) => soc.flash_interface.acr(),
             bus::Soc::H7(soc) => soc.flash_interface.acr(),
-            bus::Soc::Pebble(_) => 0,
+            bus::Soc::Pebble(_) | bus::Soc::Sf32(_) => 0,
         };
         self.timing = timing::Timing::new(self.part.family, &clocks, acr, self.bus.scs.ccr);
     }
@@ -425,12 +426,20 @@ impl Machine {
         self.cpu = Cpu::default();
         self.exclusive = None;
         self.bus.scs.core = self.core;
+        // The SF32LB52's ROM looks its bootloader up in flash, every time.
+        let boot = match self.part.family {
+            part::Family::Sf32 => sf32::boot(&self.bus.flash),
+            _ => self.part.boot(),
+        };
+        self.bus.scs.boot = boot;
         self.bus.scs.reset();
+        if self.part.family == part::Family::Sf32 {
+            self.bus.scs.mpu.count = 12;
+        }
         self.sleeping = false;
         *self.granted = [[Grant::NONE; GRANTS]; 3];
         self.ticked_at = self.cycles;
         self.tick_due = u64::MAX;
-        let boot = self.part.boot();
         let vector = |bus: &mut Bus, n: u32| {
             let at = boot + 4 * n;
             bus.read(at, 4).map_err(|Unmapped| format!("no vector table at 0x{at:08x}"))
@@ -962,6 +971,7 @@ impl Machine {
             crate::bus::Soc::G0(soc) => &mut soc.trace,
             crate::bus::Soc::H7(soc) => &mut soc.trace,
             crate::bus::Soc::Pebble(soc) => &mut soc.trace,
+            crate::bus::Soc::Sf32(soc) => &mut soc.trace,
         }
     }
 
@@ -998,6 +1008,7 @@ impl Machine {
                 let framebuffer = self.bus.rams.iter().find(|ram| ram.base == pebble::FRAMEBUFFER_BASE)?;
                 Some((soc.display.scan(&framebuffer.bytes[..soc.framebuffer_len()])?, soc.display.frames))
             }
+            crate::bus::Soc::Sf32(soc) => Some((soc.screen(), soc.frames())),
             crate::bus::Soc::G0(_) => None,
         }
     }
@@ -1010,13 +1021,18 @@ impl Machine {
                 let (width, height) = soc.display.size()?;
                 Some((width, height, soc.display.frames))
             }
+            crate::bus::Soc::Sf32(soc) => Some((sf32::PANEL, sf32::PANEL, soc.frames())),
             _ => self.screen().map(|(screen, frames)| (screen.width, screen.height, frames)),
         }
     }
 
     /// Whether the panel is round, its corners cut off.
     pub fn screen_is_round(&self) -> bool {
-        matches!(&self.bus.soc, crate::bus::Soc::Pebble(soc) if soc.display.flags & pebble::DISP_ROUND != 0)
+        match &self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => soc.display.flags & pebble::DISP_ROUND != 0,
+            crate::bus::Soc::Sf32(_) => true,
+            _ => false,
+        }
     }
 
     /// How bright a watch's backlight is, 0 to 100, or `None` on a board
@@ -1024,6 +1040,7 @@ impl Machine {
     pub fn backlight(&self) -> Option<u8> {
         match &self.bus.soc {
             crate::bus::Soc::Pebble(soc) => Some(soc.display.backlight_percent()),
+            crate::bus::Soc::Sf32(soc) => Some(soc.backlight_percent(self.time)),
             _ => None,
         }
     }
@@ -1031,8 +1048,11 @@ impl Machine {
     /// A finger put on the touchscreen at a pixel, moved there, or lifted
     /// (`None`). False if the board has no touchscreen.
     pub fn touch(&mut self, at: Option<(u16, u16)>) -> bool {
-        let crate::bus::Soc::Pebble(soc) = &mut self.bus.soc else { return false };
-        soc.touch(at);
+        match &mut self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => soc.touch(at),
+            crate::bus::Soc::Sf32(soc) => soc.touch(at, self.time),
+            _ => return false,
+        }
         self.sample_interrupts();
         true
     }
@@ -1040,8 +1060,10 @@ impl Machine {
     /// Says what time it is, in seconds since 1970, for a board with a
     /// clock that keeps wall time. Otherwise nothing.
     pub fn set_wall_clock(&mut self, seconds: u64) {
-        if let crate::bus::Soc::Pebble(soc) = &mut self.bus.soc {
-            soc.set_wall(seconds, self.time);
+        match &mut self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => soc.set_wall(seconds, self.time),
+            crate::bus::Soc::Sf32(soc) => soc.set_wall(seconds, self.time),
+            _ => {}
         }
     }
 
@@ -1050,6 +1072,7 @@ impl Machine {
     pub fn wall_clock(&self) -> Option<u64> {
         match &self.bus.soc {
             crate::bus::Soc::Pebble(soc) => Some(soc.wall(self.time)),
+            crate::bus::Soc::Sf32(soc) => Some(soc.wall(self.time)),
             _ => None,
         }
     }
@@ -1083,6 +1106,7 @@ impl Machine {
         match &self.bus.soc {
             crate::bus::Soc::H7(soc) => soc.ltdc.frames,
             crate::bus::Soc::Pebble(soc) => soc.display.frames,
+            crate::bus::Soc::Sf32(soc) => soc.frames(),
             crate::bus::Soc::G0(_) => 0,
         }
     }
@@ -1110,6 +1134,7 @@ impl Machine {
             crate::bus::Soc::G0(soc) => soc.ports(),
             crate::bus::Soc::H7(soc) => soc.ports(),
             crate::bus::Soc::Pebble(soc) => soc.ports(),
+            crate::bus::Soc::Sf32(soc) => soc.ports(),
         }
     }
 
@@ -1117,6 +1142,7 @@ impl Machine {
     pub fn wired(&self) -> Vec<String> {
         match &self.bus.soc {
             crate::bus::Soc::H7(soc) => soc.wired(),
+            crate::bus::Soc::Sf32(soc) => soc.wired(),
             _ => Vec::new(),
         }
     }

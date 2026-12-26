@@ -36,6 +36,7 @@ use crate::flash_h7;
 use crate::gpio::Edge;
 use crate::part::{Family, Part};
 use crate::pebble::{self, Pebble};
+use crate::sf32::{self, Sf32};
 use crate::scs::Scs;
 use crate::stm32g0::Stm32g0;
 use crate::stm32h7::Stm32h7;
@@ -205,6 +206,40 @@ pub enum Soc {
     H7(Box<Stm32h7>),
     /// Not a chip: the Pebble emulator machine's devices.
     Pebble(Box<Pebble>),
+    /// A Pebble Round 2's own chip, and its board.
+    Sf32(Box<Sf32>),
+}
+
+/// Memory as something on the bus other than the core reaches it.
+pub struct DmaPort<'a> {
+    rams: &'a mut [Ram],
+    flash: &'a [u8],
+    flash_base: u32,
+    watch: &'a mut Option<Box<Watch>>,
+    now: u64,
+}
+
+impl DmaPort<'_> {
+    /// The bytes there, if they are all in one memory.
+    pub fn read(&self, addr: u32, len: usize) -> Option<Vec<u8>> {
+        let addr = sf32::canonical(addr);
+        let flash = addr.checked_sub(self.flash_base).and_then(|at| self.flash.get(at as usize..at as usize + len));
+        let ram = || self.rams.iter().find_map(|ram| addr.checked_sub(ram.base).and_then(|at| ram.bytes.get(at as usize..at as usize + len)));
+        flash.or_else(ram).map(<[u8]>::to_vec)
+    }
+
+    pub fn word(&self, addr: u32) -> Option<u32> {
+        self.read(addr, 4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    /// Puts bytes in RAM; whether there was any there to put them in.
+    pub fn write(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        let addr = sf32::canonical(addr);
+        let Some(slot) = Bus::dma_slice(self.rams, addr, bytes.len()) else { return false };
+        slot.copy_from_slice(bytes);
+        Bus::dma_wrote(self.rams, self.watch, addr, bytes.len(), self.now);
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -341,6 +376,28 @@ impl Bus {
                 stamp: 1,
                 stamped: 0,
             },
+            // All its flash is on the outside, as is most of its RAM: the
+            // PSRAM keeps no marks, as the emulator machine's does not.
+            Family::Sf32 => Bus {
+                flash,
+                flash_base: sf32::FLASH_BASE,
+                flash_alias: false,
+                system: Vec::new(),
+                system_base: 0,
+                rams: vec![
+                    Ram::new(SRAM_BASE, part.sram),
+                    Ram::unmarked(sf32::PSRAM_BASE, sf32::PSRAM_SIZE),
+                    Ram::new(sf32::LPSYS_SRAM_BASE, sf32::LPSYS_SRAM_SIZE),
+                ],
+                scs: Scs::default(),
+                soc: Soc::Sf32(Box::default()),
+                now: 0,
+                writer: 0,
+                caller: 0,
+                watch: None,
+                stamp: 1,
+                stamped: 0,
+            },
         })
     }
 
@@ -441,6 +498,10 @@ impl Bus {
         }
         if let Some(offset) = within(self.system_base, self.system.len()) {
             return Some(Target::Memory { region: Region::System, offset });
+        }
+        // The SF32LB52 has its outside memories at two addresses each.
+        if matches!(self.soc, Soc::Sf32(_)) && sf32::canonical(addr) != addr {
+            return self.decode(sf32::canonical(addr)).filter(|target| matches!(target, Target::Memory { .. }));
         }
         if (0xE000_0000..0xE010_0000).contains(&addr) && !self.soc.contains(addr) {
             return Some(Target::Scs);
@@ -616,6 +677,10 @@ impl Bus {
     /// store to a peripheral — and when a frame arrives.
     pub fn run_dma(&mut self) {
         use crate::eth_h7::{BUF1V, FD, LD, OWN};
+        if let Soc::Sf32(soc) = &mut self.soc {
+            let mut port = DmaPort { rams: &mut self.rams, flash: &self.flash, flash_base: self.flash_base, watch: &mut self.watch, now: self.now };
+            return soc.run_dma(&mut port, self.now);
+        }
         let Soc::H7(soc) = &mut self.soc else { return };
         let (rams, eth, watch) = (&mut self.rams, &mut soc.eth, &mut self.watch);
         if eth.tx_kicked && eth.tx_running() {
@@ -708,6 +773,7 @@ impl Bus {
             Soc::H7(soc) => soc.reset(&mut self.flash, self.now),
             // Its watchdog's doing, or software's asking.
             Soc::Pebble(soc) => soc.reset(if soc.watchdog_reset { pebble::RESET_WATCHDOG } else { pebble::RESET_SOFTWARE }),
+            Soc::Sf32(soc) => soc.reset(self.now),
         }
     }
 }
@@ -718,6 +784,7 @@ impl Soc {
             Soc::G0(_) => Stm32g0::contains(addr),
             Soc::H7(_) => Stm32h7::contains(addr),
             Soc::Pebble(_) => Pebble::contains(addr),
+            Soc::Sf32(_) => Sf32::contains(addr),
         }
     }
 
@@ -729,6 +796,7 @@ impl Soc {
             Soc::G0(_) => crate::stm32g0::USARTS.iter().any(|&(base, _)| addr == base + 0x24),
             Soc::H7(_) => Stm32h7::impure(addr),
             Soc::Pebble(_) => Pebble::impure(addr),
+            Soc::Sf32(_) => Sf32::impure(addr),
         }
     }
 
@@ -738,6 +806,7 @@ impl Soc {
             Soc::G0(soc) => soc.clocks(),
             Soc::H7(soc) => soc.clocks,
             Soc::Pebble(_) => crate::clock::Clocks::reset(pebble::CORE_HZ),
+            Soc::Sf32(soc) => soc.clocks(),
         }
     }
 
@@ -747,6 +816,7 @@ impl Soc {
             Soc::G0(soc) => soc.read(addr, now),
             Soc::H7(soc) => soc.read(addr, size, now),
             Soc::Pebble(soc) => soc.read(addr, now),
+            Soc::Sf32(soc) => soc.read(addr, size, now),
         }
     }
 
@@ -755,6 +825,7 @@ impl Soc {
             Soc::G0(soc) => soc.peek(addr, now),
             Soc::H7(soc) => soc.peek(addr, now),
             Soc::Pebble(soc) => soc.peek(addr, now),
+            Soc::Sf32(soc) => soc.peek(addr, now),
         }
     }
 
@@ -763,6 +834,7 @@ impl Soc {
             Soc::G0(soc) => soc.write(addr, value, now, flash),
             Soc::H7(soc) => soc.write(addr, value, size, now, flash),
             Soc::Pebble(soc) => soc.write(addr, value, now),
+            Soc::Sf32(soc) => soc.write(addr, value, size, now, flash),
         }
     }
 
@@ -772,6 +844,7 @@ impl Soc {
             Soc::G0(soc) => soc.due(),
             Soc::H7(soc) => soc.due(),
             Soc::Pebble(soc) => soc.due(),
+            Soc::Sf32(soc) => soc.due(),
         }
     }
 
@@ -781,12 +854,17 @@ impl Soc {
             Soc::G0(soc) => soc.advance(now),
             Soc::H7(soc) => soc.advance(now),
             Soc::Pebble(soc) => soc.advance(now),
+            Soc::Sf32(soc) => soc.advance(now),
         }
     }
 
     /// Whether the chip itself wants a system reset: a watchdog run out.
     pub fn wants_reset(&self) -> bool {
-        matches!(self, Soc::Pebble(soc) if soc.watchdog_reset)
+        match self {
+            Soc::Pebble(soc) => soc.watchdog_reset,
+            Soc::Sf32(soc) => soc.wants_reset,
+            _ => false,
+        }
     }
 
     /// A store into main flash, which the flash interface programs or
@@ -802,6 +880,8 @@ impl Soc {
             // The firmware's flash is the emulator's to load, and nothing
             // of the machine's programs it.
             Soc::Pebble(_) => {}
+            // The window onto the NOR flash only reads.
+            Soc::Sf32(_) => {}
         }
     }
 
@@ -811,6 +891,7 @@ impl Soc {
             Soc::G0(soc) => soc.interrupts(),
             Soc::H7(soc) => soc.interrupts(),
             Soc::Pebble(soc) => soc.interrupts(),
+            Soc::Sf32(soc) => soc.interrupts(),
         }
     }
 
@@ -821,6 +902,7 @@ impl Soc {
             Soc::G0(soc) => soc.receive(port, byte, now),
             Soc::H7(soc) => soc.receive(port, byte, now),
             Soc::Pebble(soc) => soc.receive(port, byte, now),
+            Soc::Sf32(soc) => soc.receive(port, byte, now),
         }
     }
 
@@ -830,6 +912,7 @@ impl Soc {
             Soc::G0(soc) => soc.drive(port, pin, level, now),
             Soc::H7(soc) => soc.drive(port, pin, level, now),
             Soc::Pebble(soc) => soc.drive(port, pin, level, now),
+            Soc::Sf32(soc) => soc.drive(port, pin, level, now),
         }
     }
 
@@ -840,6 +923,7 @@ impl Soc {
             Soc::G0(soc) => (&mut soc.edges, &mut soc.serial),
             Soc::H7(soc) => (&mut soc.edges, &mut soc.serial),
             Soc::Pebble(soc) => (&mut soc.edges, &mut soc.serial),
+            Soc::Sf32(soc) => (&mut soc.edges, &mut soc.serial),
         }
     }
 
@@ -849,13 +933,14 @@ impl Soc {
             Soc::G0(soc) => !soc.edges.is_empty() || !soc.serial.is_empty(),
             Soc::H7(soc) => !soc.edges.is_empty() || !soc.serial.is_empty() || !soc.eth.outgoing.is_empty(),
             Soc::Pebble(soc) => !soc.serial.is_empty(),
+            Soc::Sf32(soc) => !soc.edges.is_empty() || !soc.serial.is_empty(),
         }
     }
 
     /// The frames the Ethernet controller put on the wire, if there is one.
     pub fn frames(&mut self) -> Option<&mut Vec<Vec<u8>>> {
         match self {
-            Soc::G0(_) | Soc::Pebble(_) => None,
+            Soc::G0(_) | Soc::Pebble(_) | Soc::Sf32(_) => None,
             Soc::H7(soc) => Some(&mut soc.eth.outgoing),
         }
     }
@@ -867,6 +952,7 @@ impl Soc {
             Soc::G0(soc) => &soc.unmodelled,
             Soc::H7(soc) => &soc.unmodelled,
             Soc::Pebble(soc) => &soc.unmodelled,
+            Soc::Sf32(soc) => &soc.unmodelled,
         }
     }
 }

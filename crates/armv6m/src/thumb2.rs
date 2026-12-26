@@ -18,7 +18,7 @@
 //! writing it is a branch.
 
 use crate::exec::{Flow, Shift, add_with_carry, shift_c};
-use crate::{Fault, Machine};
+use crate::{Access, Fault, Machine};
 
 /// `ThumbExpandImm_C` (A5.3.2): a modified immediate, and the carry its
 /// rotation produced.
@@ -517,6 +517,9 @@ impl Machine {
         // the pc, and a store's status may not be its source or base. TBB
         // and TBH are in this group too, and may use the pc.
         let table = op1 == 0b01 && op2 == 0b01 && bits(hw2, 7, 4) < 2;
+        if self.core.v8() && (op1, op2, t) == (0b00, 0b00, 15) && hw2 & 0x3F == 0 {
+            return self.test_target(n, t2, bits(hw2, 7, 6)).ok_or(undefined);
+        }
         if op1 < 0b10 && op2 < 0b10 && !table {
             if n == 15 || t == 13 || t == 15 {
                 return Err(undefined);
@@ -660,6 +663,32 @@ impl Machine {
             }
         }
         Ok(Step::Next)
+    }
+
+    /// TT, TTT, TTA and TTAT (ARMv8-M's C2.4.231): what the MPU makes of
+    /// the address in Rn, and whose it is. Everything is Secure's here, and
+    /// the SAU's regions are not looked in.
+    fn test_target(&mut self, n: u32, d: u32, variant: u32) -> Option<Step> {
+        if n == 15 || d == 13 || d == 15 {
+            return None;
+        }
+        let addr = self.r(n);
+        let privileged = self.cpu.privileged();
+        // Of the non-secure MPU, which has no regions, there is nothing to
+        // tell; and an unprivileged asker learns only of itself.
+        let mut answer = 1 << 22;
+        if variant & 0b10 == 0 {
+            if privileged {
+                if let Some(region) = self.bus.scs.mpu.region_v8(addr) {
+                    answer |= 1 << 16 | region as u32;
+                }
+            }
+            let asker = privileged && variant & 1 == 0;
+            answer |= u32::from(self.permits(addr, Access::Read, asker)) << 18;
+            answer |= u32::from(self.permits(addr, Access::Read, asker) && self.permits(addr, Access::Write, asker)) << 19;
+        }
+        self.put(d, answer);
+        Some(Step::Next)
     }
 
     /// LDREX: a load that marks its address for a STREX to find.

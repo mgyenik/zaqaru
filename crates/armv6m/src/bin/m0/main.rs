@@ -274,7 +274,9 @@ fn main() -> ExitCode {
         }
     }
     machine.set_wall_clock(wall_clock);
-    let pebble = part.family == armv6m::part::Family::Pebble;
+    let watch = matches!(part.family, armv6m::part::Family::Pebble | armv6m::part::Family::Sf32);
+    // The UART its console, and with it the phone, is on.
+    let console_uart = if part.family == armv6m::part::Family::Sf32 { 0 } else { armv6m::pebble::CONSOLE_UART };
     let mut lines: [Vec<u8>; 4] = Default::default();
     pokes.sort_by_key(|(at, _)| *at);
     let mut pokes = pokes.into_iter().peekable();
@@ -308,9 +310,9 @@ fn main() -> ExitCode {
             }
             // The Pebble machine's UARTs a line at a time: its console's
             // as text, and the protocol's frames in hex.
-            if let (true, Event::Serial { time, byte }) = (pebble, event) {
+            if let (true, Event::Serial { time, byte }) = (watch, event) {
                 let line = &mut lines[usize::from(byte.port) % 4];
-                let console = usize::from(byte.port) == armv6m::pebble::CONSOLE_UART;
+                let console = usize::from(byte.port) == console_uart;
                 // The console's frames are the phone's; the rest is text.
                 if console {
                     phone.hear(byte.byte, *time, line);
@@ -352,10 +354,10 @@ fn main() -> ExitCode {
             let utc = machine.wall_clock().unwrap_or(wall_clock);
             phone.set_time(utc, minutes, &name, machine.time);
         }
-        if pebble {
+        if watch {
             phone.tick(machine.time);
             for byte in phone.say() {
-                machine.receive(armv6m::pebble::CONSOLE_UART, byte);
+                machine.receive(console_uart, byte);
             }
             if phone.outcomes_ever != phone_said {
                 phone_said = phone.outcomes_ever;
@@ -474,6 +476,11 @@ fn main() -> ExitCode {
         if mpu.ctrl & 1 != 0 { "on" } else { "off" },
         mpu.regions.iter().filter(|r| r.rasr & 1 != 0).count(),
     );
+    if watch {
+        let hz = machine.bus.soc.clocks().core;
+
+        println!("at pc=0x{:08x}, lr=0x{:08x}, at {} MHz", machine.cpu.pc, machine.cpu.reg(14), hz / 1_000_000);
+    }
     if !machine.bus.soc.unmodelled().is_empty() {
         let regs: Vec<String> = machine.bus.soc.unmodelled().iter().map(|a| format!("0x{a:08x}")).collect();
         println!("unmodelled peripheral registers touched: {}", regs.join(" "));

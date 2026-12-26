@@ -13,7 +13,13 @@ use crate::bus::Soc;
 
 /// The block `address` is in: its name and its base.
 pub fn block(soc: &Soc, address: u32) -> Option<(&'static str, u32)> {
+    if let Soc::Sf32(_) = soc {
+        if let Some(&(name, base)) = crate::sf32::NAMES.iter().find(|&&(_, base)| address & !0xFFF == base) {
+            return Some((name, base));
+        }
+    }
     let table: &[(&str, u32, u32)] = match soc {
+        Soc::Sf32(_) => SF32,
         Soc::H7(_) => H7,
         Soc::G0(_) => G0,
         Soc::Pebble(_) => PEBBLE,
@@ -32,7 +38,13 @@ pub fn data_register(soc: &Soc, address: u32) -> Option<String> {
     let (name, base) = block(soc, address)?;
     let offset = address - base;
     let h7 = matches!(soc, Soc::H7(_));
-    let register = if matches!(soc, Soc::Pebble(_)) {
+    let register = if matches!(soc, Soc::Sf32(_)) {
+        match (name.trim_end_matches(char::is_numeric), offset) {
+            ("USART", 0x24) => "RDR",
+            ("I2C", 0x10) => "DBR",
+            _ => return None,
+        }
+    } else if matches!(soc, Soc::Pebble(_)) {
         if name.starts_with("UART") && offset == 0 { "DATA" } else { return None }
     } else if name.starts_with("I2C") && offset == 0x24 {
         "RXDR"
@@ -69,6 +81,16 @@ const PEBBLE: &[(&str, u32, u32)] = &[
     ("UART3", 0x4001_4000, 4 * K),
     ("framebuffer", 0x5000_0000, 4096 * K),
     ("PSRAM", 0x6000_0000, 16384 * K),
+];
+
+/// The SF32LB52J's memories: its peripherals are [`crate::sf32::NAMES`].
+const SF32: &[(&str, u32, u32)] = &[
+    ("PSRAM", 0x1000_0000, 16384 * K),
+    ("flash", 0x1200_0000, 32768 * K),
+    ("SRAM", 0x2000_0000, 512 * K),
+    ("LPSYS SRAM", 0x2040_0000, 64 * K),
+    ("PSRAM", 0x6000_0000, 16384 * K),
+    ("flash", 0x6200_0000, 32768 * K),
 ];
 
 /// The Cortex-M core's own: the System Control Space, by block.

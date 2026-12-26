@@ -12,7 +12,9 @@
 //! ([`crate::bus`]).
 //!
 //! And one that is no chip: the Pebble emulator machine
-//! ([`crate::pebble`]), a Cortex-M33 with devices made to be emulated.
+//! ([`crate::pebble`]), a Cortex-M33 with devices made to be emulated; and
+//! the chip a Pebble Round 2 really has, SiFli's SF32LB52J
+//! ([`crate::sf32`]), with that watch's board around it.
 
 use crate::state::Core;
 
@@ -22,6 +24,8 @@ pub enum Family {
     H7,
     /// The Pebble emulator machine.
     Pebble,
+    /// SiFli's SF32LB52, on a Pebble Round 2's board.
+    Sf32,
 }
 
 /// One part.
@@ -47,7 +51,10 @@ pub const STM32H753: Part = Part { name: "stm32h753", family: Family::H7, flash:
 /// flash for the firmware and 512 KiB of SRAM.
 pub const PEBBLE: Part = Part { name: "pebble", family: Family::Pebble, flash: 4 * 1024 * 1024, sram: crate::pebble::SRAM_SIZE, dev_id: 0 };
 
-pub const PARTS: [Part; 6] = [STM32G030, STM32G031, STM32G070, STM32H743, STM32H753, PEBBLE];
+/// A Pebble Round 2's chip, and the 32 MiB of flash beside it.
+pub const SF32LB52J: Part = Part { name: "sf32lb52j", family: Family::Sf32, flash: crate::sf32::FLASH_SIZE, sram: crate::sf32::SRAM_SIZE, dev_id: 0 };
+
+pub const PARTS: [Part; 7] = [STM32G030, STM32G031, STM32G070, STM32H743, STM32H753, PEBBLE, SF32LB52J];
 
 impl Part {
     /// A part by its family name (`stm32g070`), or by a full ordering code
@@ -74,7 +81,7 @@ impl Part {
         match self.family {
             Family::G0 => Core::CortexM0Plus,
             Family::H7 => Core::CortexM7,
-            Family::Pebble => Core::CortexM33,
+            Family::Pebble | Family::Sf32 => Core::CortexM33,
         }
     }
 
@@ -82,10 +89,13 @@ impl Part {
     /// from at reset, and VTOR's reset value. A G0 aliases flash at zero; an
     /// H7 boots from BOOT_ADD0, which leaves the factory as flash's own
     /// address. The Pebble machine's flash is at zero.
+    /// The SF32LB52's ROM looks in flash for that: see
+    /// [`crate::sf32::boot`], which this is without a flash table.
     pub fn boot(&self) -> u32 {
         match self.family {
             Family::G0 | Family::Pebble => 0,
             Family::H7 => crate::bus::FLASH_BASE,
+            Family::Sf32 => crate::sf32::boot(&[]),
         }
     }
 
@@ -94,6 +104,7 @@ impl Part {
         match self.family {
             Family::G0 | Family::H7 => crate::bus::FLASH_BASE,
             Family::Pebble => 0,
+            Family::Sf32 => crate::sf32::FLASH_BASE,
         }
     }
 
@@ -105,6 +116,7 @@ impl Part {
             Family::G0 => 16,
             Family::H7 => 400,
             Family::Pebble => crate::pebble::CORE_HZ / 1_000_000,
+            Family::Sf32 => crate::sf32::CORE_HZ / 1_000_000,
         }
     }
 }
