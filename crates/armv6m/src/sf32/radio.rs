@@ -83,14 +83,14 @@ impl Radio {
             (Unit::BtRfc, rfc::FBDV_REG1) => stored & !1 | stored >> 2 & 1,
             (Unit::BtRfc, rfc::FBDV_REG2) => {
                 let gate = stored & 0xFFFF;
-                let count = if reg(Unit::BtRfc, rfc::VCO_REG1) & 1 << 12 != 0 {
+                let (count, quoted) = if reg(Unit::BtRfc, rfc::VCO_REG1) & 1 << 12 != 0 {
                     let push = reg(Unit::BtPhy, PHY_TX_HFP_CFG) >> 22 & 0x3F;
-                    33_864 + 40 * (80 - (reg(Unit::BtRfc, rfc::VCO_REG3) & 0xFF) as i32) + 8 * push as i32
+                    (33_864 + 40 * (80 - (reg(Unit::BtRfc, rfc::VCO_REG3) & 0xFF) as i32) + 8 * push as i32, 7680)
                 } else {
-                    33_670 + 35 * (80 - (reg(Unit::BtRfc, rfc::EDR_CAL_REG1) & 0xFF) as i32)
+                    (33_670 + 35 * (80 - (reg(Unit::BtRfc, rfc::EDR_CAL_REG1) & 0xFF) as i32), 11_520)
                 };
-                // Counts are quoted for a gate of 7680 cycles.
-                gate | ((i64::from(count) * i64::from(gate) / 7680).clamp(0, 0xFFFF) as u32) << 16
+                // Each counts for its own gate, and is quoted for that.
+                gate | ((i64::from(count) * i64::from(gate) / quoted).clamp(0, 0xFFFF) as u32) << 16
             }
             (Unit::BtRfc, rfc::OSLO_REG) => stored & !1 | u32::from(reg(Unit::BtRfc, rfc::EDR_CAL_REG1) >> 20 & 0x1F > 0x12),
             (Unit::BtRfc, rfc::ROSCAL_REG2) => stored | 1,
