@@ -337,12 +337,22 @@ impl Display {
     /// Whether the pixel at (`x`, `y`) is on the panel: all of them, but
     /// for a round panel's corners.
     pub fn shows(&self, x: u32, y: u32) -> bool {
+        let inset = self.inset(y);
+        x >= inset && x < self.width.saturating_sub(inset)
+    }
+
+    /// How many pixels at each end of row `y` a round panel does not have.
+    fn inset(&self, y: u32) -> u32 {
         if self.flags & DISP_ROUND == 0 {
-            return true;
+            return 0;
         }
         let row = y.min(self.height.saturating_sub(1).saturating_sub(y));
-        let inset = self.mask.get(row as usize).copied().map_or(0, u32::from);
-        x >= inset && x < self.width.saturating_sub(inset)
+        self.mask.get(row as usize).copied().map_or(0, u32::from)
+    }
+
+    /// The panel's width and height, or `None` while it is off.
+    pub fn size(&self) -> Option<(usize, usize)> {
+        (self.ctrl & DISP_ENABLE != 0 && self.width != 0 && self.height != 0).then_some((self.width as usize, self.height as usize))
     }
 
     /// The 256 colours a byte of the framebuffer can be, for the formats
@@ -387,19 +397,19 @@ impl Display {
     /// a pixel — and 9 a byte of grey; 10, a byte into the palette; 16 and
     /// 17, RGB565 either way round; 24 and 32, a byte a channel.
     pub fn scan(&self, framebuffer: &[u8]) -> Option<Screen> {
-        if self.ctrl & DISP_ENABLE == 0 || self.width == 0 || self.height == 0 {
-            return None;
-        }
-        let (width, height, pitch) = (self.width as usize, self.height as usize, self.pitch as usize);
+        let (width, height) = self.size()?;
+        let pitch = self.pitch as usize;
         let byte = |at: usize| framebuffer.get(at).copied().unwrap_or(0);
         // A byte a pixel through a table of colours stays that: a quarter
         // of the bytes to send, and what the page draws fastest.
         if let Some(palette) = self.colours() {
             let black = palette.iter().position(|&colour| colour == 0).unwrap_or(0) as u8;
-            let mut indices = Vec::with_capacity(width * height);
-            for y in 0..height {
-                for x in 0..width {
-                    indices.push(if self.shows(x as u32, y as u32) { byte(y * pitch + x) } else { black });
+            // A row at a time: black but for the run of it that shows.
+            let mut indices = vec![black; width * height];
+            for (y, row) in indices.chunks_exact_mut(width).enumerate() {
+                let inset = self.inset(y as u32) as usize;
+                for (x, pixel) in row.iter_mut().enumerate().take(width.saturating_sub(inset)).skip(inset) {
+                    *pixel = byte(y * pitch + x);
                 }
             }
             return Some(Screen { width, height, pixels: Pixels::Indexed { indices, palette } });

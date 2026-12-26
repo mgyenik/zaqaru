@@ -502,6 +502,7 @@ impl Bus {
 
     /// An instruction fetch: a halfword read, with the common case — code
     /// in flash at its own address — taken before the general decode.
+    #[inline(always)]
     pub fn fetch(&mut self, addr: u32) -> Option<u32> {
         let offset = addr.wrapping_sub(self.flash_base) as usize;
         if offset < self.flash.len() - 1 {

@@ -123,6 +123,7 @@ impl Machine {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn check(&mut self, addr: u32, access: Access) -> Result<(), Fault> {
         if self.permits(addr, access, self.cpu.privileged()) {
             Ok(())
@@ -246,6 +247,7 @@ impl Machine {
         Ok(())
     }
 
+    #[inline(always)]
     fn fetch(&mut self, addr: u32) -> Result<u32, Fault> {
         self.check(addr, Access::Execute)?;
         self.stall += self.timing.fetch(addr);
@@ -275,7 +277,16 @@ impl Machine {
         let pc = self.cpu.pc;
         let first = self.fetch(pc)?;
         let wide = first >> 11 >= 0b11101;
-        let second = if wide { self.fetch(pc.wrapping_add(2))? } else { 0 };
+        let second = match wide {
+            false => 0,
+            // In the granule just checked, whose verdict covers it.
+            true if pc & 31 != 30 => {
+                let addr = pc.wrapping_add(2);
+                self.stall += self.timing.fetch(addr);
+                self.bus.fetch(addr).ok_or(Fault::InstructionBus { addr })?
+            }
+            true => self.fetch(pc.wrapping_add(2))?,
+        };
         if let Some(provenance) = &mut self.provenance {
             provenance.begin();
             self.cpu.watch.reads.set(0);

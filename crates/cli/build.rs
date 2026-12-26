@@ -6,7 +6,7 @@
 //! reruns when any of the guest's sources change.
 
 fn main() -> anyhow::Result<()> {
-    for crate_name in ["guest", "kernel", "cpu", "x87"] {
+    for crate_name in ["guest", "kernel", "cpu", "x87", "armv6m", "image"] {
         println!("cargo:rerun-if-changed=../{crate_name}/src");
         println!("cargo:rerun-if-changed=../{crate_name}/Cargo.toml");
     }

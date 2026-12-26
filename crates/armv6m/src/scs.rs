@@ -208,7 +208,17 @@ impl Nvic {
     /// and its group priority: the most urgent priority, then the lowest
     /// exception number (B1.5.4). External interrupts count only while
     /// enabled.
+    #[inline(always)]
     pub fn highest_pending(&self) -> Option<(u32, i32)> {
+        // Asked before every instruction, and nearly always when nothing is.
+        let Exceptions([a, b, c, d]) = self.pending;
+        if a | b | c | d == 0 {
+            return None;
+        }
+        self.highest_of_pending()
+    }
+
+    fn highest_of_pending(&self) -> Option<(u32, i32)> {
         let mut best: Option<(u32, i32)> = None;
         for n in self.pending.iter() {
             if n >= IRQ0 && !self.irq_enabled(n - IRQ0) {

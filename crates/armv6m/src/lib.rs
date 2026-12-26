@@ -813,17 +813,24 @@ impl Machine {
 
     /// Whether an access by code of the given privilege is allowed, at the
     /// current execution priority.
+    #[inline(always)]
     pub(crate) fn permits(&mut self, addr: u32, access: Access, privileged: bool) -> bool {
         let negative = self.priority < 0;
         let context = (self.bus.scs.mpu.epoch as u64) << 2 | (negative as u64) << 1 | privileged as u64;
         let granule = addr >> 5;
-        let grant = &mut self.granted[access as usize][granule as usize % GRANTS];
+        let grant = &self.granted[access as usize][granule as usize % GRANTS];
         if grant.granule == granule && grant.context == context {
             return true;
         }
+        self.decides(addr, access, privileged, negative, context)
+    }
+
+    /// The MPU's own verdict, remembered if it is yes.
+    fn decides(&mut self, addr: u32, access: Access, privileged: bool, negative: bool, context: u64) -> bool {
+        let granule = addr >> 5;
         let allowed = self.bus.scs.mpu.permits(addr, access, privileged, negative);
         if allowed {
-            *grant = Grant { granule, context };
+            self.granted[access as usize][granule as usize % GRANTS] = Grant { granule, context };
         }
         allowed
     }
@@ -992,6 +999,18 @@ impl Machine {
                 Some((soc.display.scan(&framebuffer.bytes[..soc.framebuffer_len()])?, soc.display.frames))
             }
             crate::bus::Soc::G0(_) => None,
+        }
+    }
+
+    /// The screen's width and height and the frames it has shown, without
+    /// reading its picture; `None` when [`Machine::screen`] is.
+    pub fn screen_size(&self) -> Option<(usize, usize, u64)> {
+        match &self.bus.soc {
+            crate::bus::Soc::Pebble(soc) => {
+                let (width, height) = soc.display.size()?;
+                Some((width, height, soc.display.frames))
+            }
+            _ => self.screen().map(|(screen, frames)| (screen.width, screen.height, frames)),
         }
     }
 

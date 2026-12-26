@@ -1479,10 +1479,8 @@ impl Board {
                 .collect::<Vec<_>>()
                 .join(","),
             self.trace_next,
-            m.screen().map_or("null".into(), |(screen, frames)| format!(
-                r#"{{"width":{},"height":{},"round":{},"frames":{frames}}}"#,
-                screen.width,
-                screen.height,
+            m.screen_size().map_or("null".into(), |(width, height, frames)| format!(
+                r#"{{"width":{width},"height":{height},"round":{},"frames":{frames}}}"#,
                 m.screen_is_round()
             )),
             self.keyboard.map_or("null".into(), |port| quoted(&format!("USART{}", port + 1))),
