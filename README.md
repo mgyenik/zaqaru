@@ -73,6 +73,32 @@ is the whole machine. See
 [web/README.md](web/README.md) and
 [docs/time-travel-debugger.md](docs/time-travel-debugger.md).
 
+### Without the page, and beside it
+
+A debugging session is a store too, and `just debug` is a client of it for
+a shell, or for an agent that has one:
+
+```sh
+just debug open pebble                                  # says s1
+just debug do s1 tap 130 130 --settle 1500ms
+just debug find s1 board --field serial --op contains --value 'Starting Launcher'
+just debug read s1 board --at 4.02s --field watch
+just debug screen s1 --at 4.02s -o launcher.png
+just debug page s1                                      # the page, on this run
+```
+
+The session may be one the debug server holds (`web/headless.mjs`, begun by
+`open`, a thread to a session) or one a browser does: a page opened with
+`&bridge=7700` offers its own to the server on that port, and the same
+commands read and drive it. The page is a client likewise, and is the same
+page on either: `?session=s1` joins a run already going, in the state
+whoever drives it has left it. `just debug help` lists the commands,
+`just debug paths s1` what there is to read, and `web/store.js` the paths
+themselves, which anything that speaks HTTP to the server can use. Every
+answer says the instant it is true of, and asked again of the same instant
+is the same. A USB device granted to a page reaches only a container in
+that page.
+
 ## Layout
 
 ```

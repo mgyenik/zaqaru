@@ -1,6 +1,16 @@
-// The debugger's engine room: owns the container, the checkpoints and the
-// timeline, and answers the page's requests. Runs in a Worker so that
-// re-executing a few million instructions never freezes the page.
+// A debugging session: owns the container, the checkpoints and the
+// timeline, and answers its clients' requests. One session to a thread —
+// the state below is the module's — so that re-executing a few million
+// instructions never freezes a page: in the browser's own Worker
+// (`worker.js`), or in a thread of the headless server's (`headless.mjs`).
+// Nothing here knows which.
+//
+// A session has clients: a page, several, or none, each `attach`ed with
+// the function that takes its messages. What the run does is told to all of
+// them; what one asked for is answered to it alone, and where one is
+// standing in the past is its own. One that attaches to a run already going
+// is told its history first. `store.js` is the same session as paths, for
+// tools that read and write rather than converse.
 //
 // Three ways to load. With a tape, the whole run is replayed once up front,
 // checkpointing as it goes, and every instant is then a seek. Without one —
@@ -37,13 +47,16 @@
 //               { type: "query", id, board, path }      one path, at an instant of the board's stood at
 //                                                       with board: { time, watch, back, follow }
 //               { type: "request", id, port, request }  live: through the edge
-//               { type: "open", id, port }               live: a connection that stays open
+//               { type: "open", id, port, binary }       live: a connection that stays open; `binary`: what the
+//                                                       guest writes comes back as bytes rather than text
 //               { type: "write", id, data }              live: more for an open connection, a string or bytes
+//               { type: "close", id }                    live: that connection's end, from this side
 // Messages out: { type: "loaded", ... }  { type: "progress", ... }
 //               { type: "state", ... }   { type: "value", id, path, value | error }
 //               { type: "display", value }   live: the board's screen, a new frame of it
 //               { type: "response", id, response }
 //               { type: "stream", id, data | ended }      what an open connection's guest wrote
+//               { type: "running", running }   another client started or paused the live run
 //               { type: "error", message }
 
 import { Container, Edge, KIND, MountTable, parseTape, standardMounts, text } from "./zaqaru.js";
@@ -58,6 +71,8 @@ import { WebUsb } from "./usb.js";
 let module = null;
 let usb = null; // the WebUSB store, when the browser has WebUSB
 let tape = null;
+let settled = null; // a replayed tape's `loaded` message: all there is to tell a client
+let began_ = null; // live: where the logs stood at the load, which history is told from
 let live = null; // the frontier container, in live mode
 let edge = null;
 let checkpoints = null;
@@ -66,7 +81,6 @@ let budget = 0.1; // live: the most of run time checkpoints may take
 let running = false; // live: the frontier is running on its own
 let ran = 0; // live: ms spent running the container
 let ranSinceCheckpoint = 0; // the same, since the last checkpoint
-let viewer = null; // the container standing at the last seek
 let origin = 0; // where history begins: 0, or a snapshot's instant
 let inflated = 0; // ms spent inflating the snapshot
 let frontier = 0;
@@ -77,6 +91,47 @@ let observed = null; // the mount table's exchange log
 let observedSeen = 0; // entries of it already reported
 let hubrisSeen = 0; // the board's trace records already reported (`board/trace` numbering)
 let meta = null; // the store's meta lens: { paths: { pattern: { readable, writable } } }
+
+const clients = new Set(); // { send, viewer, streams }
+
+/// Tells every client.
+function tell(message) {
+  for (const client of clients) client.send(message);
+}
+
+/// A client: `send` takes its messages. `viewer` is the container standing
+/// at its last seek, `streams` the connections it holds open.
+export function attach(send) {
+  const client = { send, viewer: live, streams: new Map() };
+  clients.add(client);
+  if (live || settled) greet(client, true);
+  return client;
+}
+
+export function detach(client) {
+  clients.delete(client);
+  for (const handle of client.streams.values()) handle.close();
+  client.streams.clear();
+  client.viewer = null;
+}
+
+/// What a client is told first: that a container is loaded and, when the
+/// run has already gone on, everything it has done.
+function greet(client, attached) {
+  if (settled) return client.send(attached ? { ...settled, attached } : settled);
+  client.viewer = live;
+  // The others first, so that the history ends where the next report begins.
+  if (attached) progress();
+  client.send({ ...loadedLive(), attached, running, frontier: attached ? frontier : origin });
+  if (!attached) return;
+  client.send(progressMessage(history()));
+  try {
+    const value = live.value("board/display/0");
+    if (value?.pixels !== undefined) client.send({ type: "display", value });
+  } catch {
+    // No board, or one with no screen.
+  }
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -102,10 +157,11 @@ function parseTimeline(textSoFar) {
 /// with the container's instant it was collected at (`at`), for the
 /// overall timeline. Empty with no board.
 const HUBRIS_CHANNELS = "SYS,TASK,FAULT,BOARD";
+const TRACE_READS = 20;
 function hubrisGrowth(container) {
   const out = [];
   try {
-    for (let reads = 0; reads < 20; reads++) {
+    for (let reads = 0; reads < TRACE_READS; reads++) {
       const answer = container.value(`board/trace/${hubrisSeen}/${HUBRIS_CHANNELS}`);
       out.push(...answer.records);
       const moved = answer.next !== hubrisSeen;
@@ -132,7 +188,31 @@ function growth(container) {
   return { timeline, trace, exchanges, hubris: hubrisGrowth(container) };
 }
 
-function console_(container, stream) {
+/// Everything `growth` has told since the load, for a client that was not
+/// there: the logs keep it all, and the board's trace as far back as its
+/// ring goes.
+function history() {
+  const log = (name) => text(live.readback(["iso", "log", name]) ?? new Uint8Array());
+  const past = [];
+  try {
+    for (let since = 0; since < hubrisSeen; ) {
+      const answer = live.value(`board/trace/${since}/${HUBRIS_CHANNELS}`);
+      past.push(...answer.records.filter((record) => record.n < hubrisSeen));
+      if (answer.next <= since) break;
+      since = answer.next;
+    }
+  } catch {
+    // No board.
+  }
+  return {
+    timeline: parseTimeline(log("timeline").slice(began_.timeline, timelineSeen)),
+    trace: log("debug").slice(began_.trace, traceSeen).split("\n").filter(Boolean),
+    exchanges: observed ? observed.slice(began_.observed, observedSeen) : [],
+    hubris: past,
+  };
+}
+
+export function console_(container, stream) {
   return text(container.readback(["iso", "console", stream]) ?? new Uint8Array());
 }
 
@@ -149,9 +229,10 @@ function describe(container) {
   return { meta, interface: manifest?.paths ?? {} };
 }
 
-async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBytes, checkpointEvery: every, budget: asked, publish, demo }) {
+export async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBytes, checkpointEvery: every, budget: asked, publish, demo }) {
   const started = performance.now();
   application = null;
+  settled = null;
   module = await WebAssembly.compile(moduleBytes);
   checkpointEvery = every ?? 2000000;
   budget = asked ?? budget;
@@ -187,8 +268,7 @@ async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBy
     }
     frontier = total;
     const { timeline, trace, exchanges } = growth(first);
-    viewer = first;
-    postMessage({
+    settled = {
       type: "loaded",
       live: false,
       origin: 0,
@@ -206,14 +286,15 @@ async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBy
       naive: checkpoints.naive,
       diffing,
       loading: performance.now() - started,
-    });
+    };
+    for (const client of clients) (client.viewer = first), greet(client, false);
     return;
   }
   // Live: the world is JavaScript's, and recorded.
   tape = null;
   edge = new Edge(publish ?? []);
   // And USB devices the page has been granted, if the browser has WebUSB.
-  usb = globalThis.navigator?.usb ? new WebUsb({ onArrival: wake, onChange: (devices) => postMessage({ type: "usb", devices }) }) : null;
+  usb = globalThis.navigator?.usb ? new WebUsb({ onArrival: wake, onChange: (devices) => tell({ type: "usb", devices }) }) : null;
   await usb?.refresh();
   if (snapshotBytes) {
     const inflating = performance.now();
@@ -256,15 +337,24 @@ async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBy
   if (statistics.retired !== origin) throw `the container stands at ${statistics.retired}, not the snapshot's ${origin}`;
   keep(origin, live);
   frontier = origin;
-  viewer = live;
   growth(live); // the boot's logs, if any were kept, are not the timeline
-  postMessage({
+  began_ = { timeline: timelineSeen, trace: traceSeen, observed: observedSeen };
+  published = publish ?? [];
+  loading = performance.now() - started;
+  for (const client of clients) greet(client, false);
+}
+
+let published = []; // live: the ports published at the load
+let loading = 0; // ms the load took
+
+function loadedLive() {
+  return {
     type: "loaded",
     live: true,
     origin,
     total: origin,
     frontier: origin,
-    finished: null,
+    finished,
     timeline: [],
     trace: [],
     exchanges: [],
@@ -275,11 +365,11 @@ async function load({ module: moduleBytes, tape: tapeBytes, snapshot: snapshotBy
     held: checkpoints.held,
     naive: checkpoints.naive,
     diffing: 0,
-    published: publish ?? [],
+    published,
     listening: [...edge.listening],
-    loading: performance.now() - started,
+    loading,
     inflated,
-  });
+  };
 }
 
 /// Live: whether a checkpoint is due at the frontier: `every` instructions
@@ -388,7 +478,7 @@ function sendDisplay() {
   if (value?.off && value.frame === 0) return;
   if (value?.pixels === undefined) return;
   displayed = value.frame;
-  postMessage({ type: "display", value });
+  tell({ type: "display", value });
 }
 
 function slice(by) {
@@ -409,11 +499,16 @@ function slice(by) {
   return turn.kind;
 }
 
-/// What the page is told as the frontier moves.
-function progress(extra = {}) {
-  const { timeline, trace, exchanges, hubris } = growth(live);
+/// What clients are told as the frontier moves; `extra` for `asker` alone,
+/// or for all of them with none.
+function progress(extra = {}, asker = null) {
+  const message = progressMessage(growth(live));
+  for (const client of clients) client.send(!asker || client === asker ? { ...message, ...extra } : message);
+}
+
+function progressMessage({ timeline, trace, exchanges, hubris }) {
   const last = checkpoints.entries.at(-1);
-  postMessage({
+  return {
     type: "progress",
     frontier,
     finished,
@@ -438,15 +533,14 @@ function progress(extra = {}) {
       widest: checkpoints.widest(frontier),
       rate: ran ? (frontier - origin) / ran : 0,
     },
-    ...extra,
-  });
+  };
 }
 
 /// Live: runs the frontier on by `by` instructions, checkpointing on the
 /// way, and reports what happened. Returns early on an idle container: the
 /// page may have a request to deliver, and spinning on a parked machine
 /// would only burn the core.
-async function advance(by) {
+export async function advance(by, asker = null) {
   if (!live || finished !== null) return;
   const target = frontier + by;
   let idles = 0;
@@ -455,7 +549,7 @@ async function advance(by) {
     if (++idles > 20) break;
     await idle();
   }
-  progress({ idle: idles > 20, reply: true });
+  progress({ idle: idles > 20, reply: true }, asker);
 }
 
 // A turn of the event loop and no more: setTimeout clamps to 4 ms once
@@ -469,7 +563,7 @@ const yielded = [];
 channel.port1.onmessage = () => yielded.shift()?.();
 const FAIR_MS = 16;
 let fairAt = 0;
-const yieldNow = () => {
+export const yieldNow = () => {
   const now = performance.now();
   if (now - fairAt >= FAIR_MS) {
     fairAt = now;
@@ -488,7 +582,7 @@ const IDLE_MAX_MS = 50; // the longest an idle container is left, whatever it sa
 /// out), so a shorter wait yields the event loop until the deadline rather
 /// than sleep past it.
 let waking = null;
-function wake() {
+export function wake() {
   waking?.();
 }
 async function idle() {
@@ -512,9 +606,10 @@ const REPORT_MS = 50; // how often the page hears of the frontier
 /// most that long. Reports at most every `REPORT_MS`, and never waits for
 /// the page to draw what it reported.
 let runs = 0; // which run() is the current one: a pause and a play can overlap the last
-async function run() {
-  if (running || !live) return;
+export async function run(asker = null) {
+  if (running || !live || finished !== null) return;
   running = true;
+  announce(asker);
   const mine = ++runs;
   let size = 1000000;
   let reported = 0;
@@ -542,9 +637,27 @@ async function run() {
   }
 }
 
+/// Pauses the live run; answers once it has stopped.
+export async function pause(asker = null) {
+  // A running frontier answers when its loop ends; one already stopped
+  // answers now, so a page never waits on a pause nothing will end.
+  const was = running;
+  running = false;
+  if (!was) return live && progress({ stopped: true }, asker);
+  runs++;
+  progress({ stopped: true });
+  announce(asker);
+}
+
+/// Tells the clients that did not ask for it that the run was started or
+/// paused.
+function announce(asker) {
+  for (const client of clients) if (client !== asker) client.send({ type: "running", running });
+}
+
 /// One read of the container in view: `{ pattern, value }` or
 /// `{ pattern, error }`, never a throw — a refusal is something to show.
-function read(container, pattern, path) {
+export function read(container, pattern, path) {
   try {
     return { pattern, value: container.value(path) };
   } catch (why) {
@@ -565,19 +678,37 @@ function instantiate(pattern, fill) {
 
 /// Stands a container at `at`: the frontier itself when asked for the
 /// frontier, or for null, which is wherever the frontier is now; otherwise a restored checkpoint run exactly to the instant.
-async function stand(at, board = null) {
-  if (board) return standBoard(board);
+export async function stand(at) {
   if (live && at === null) at = frontier;
   if (at < origin) at = origin;
-  if (live && at >= frontier) {
-    viewer = live;
-    return 0;
-  }
-  const began = performance.now();
+  if (live && at >= frontier) return live;
   const index = checkpoints.before(at);
-  viewer = await Container.fromSnapshot(module, checkpoints.snapshot(index));
-  if (at > checkpoints.at(index)) viewer.stopAt(at);
-  return performance.now() - began;
+  const container = await Container.fromSnapshot(module, checkpoints.snapshot(index));
+  if (at > checkpoints.at(index)) container.stopAt(at);
+  return container;
+}
+
+/// A container restored at the last checkpoint before an instant — the
+/// board's `time`, or a count of instructions `at` — and left there: for
+/// running on through the recording, turn by turn (see `find` in `store.js`).
+export function restoreBefore({ time, at }) {
+  let index = 0;
+  if (time === undefined) index = checkpoints.before(Math.max(at, origin));
+  else index = Math.max(0, checkpoints.entries.findLastIndex((entry) => typeof entry.board === "number" && entry.board <= time));
+  return Container.fromSnapshot(module, checkpoints.snapshot(index));
+}
+
+/// Containers from where `container` now stands, each run on to an instant
+/// of its own: for asking of many instants near one another, without
+/// running to each from a checkpoint.
+export function from(container) {
+  const snapshot = container.snapshot();
+  return async ({ time, at }) => {
+    const copy = await Container.fromSnapshot(module, snapshot);
+    if (time !== undefined) copy.stopAtBoard({ time }, live ? frontier : -1);
+    else copy.stopAt(at);
+    return copy;
+  };
 }
 
 /// The container standing where its board stands at `time` picoseconds of
@@ -594,16 +725,10 @@ async function stand(at, board = null) {
 /// watched on the way likewise (`board/watch`: a range's every write, or
 /// who writes what), from `back` picoseconds before the instant.
 const FOLLOW_BACK = 2e12;
-async function standBoard(board) {
-  const began = performance.now();
-  viewer = await boardAt(board, reporter("stand"));
-  return performance.now() - began;
-}
 
 /// A container restored and run to where its board stands at `time`: see
-/// `standBoard`. Its own, so that a seek made while it runs on cannot
-/// change which one it is.
-async function boardAt({ time, follow = false, watch = null, back = FOLLOW_BACK }, report = null) {
+/// above.
+export async function boardAt({ time, follow = false, watch = null, back = FOLLOW_BACK }, report = null) {
   // `follow: { from }`: everything followed, from that instant; `follow:
   // { forward: { from, address, length } }`: those bytes, forward from it.
   const forward = typeof follow === "object" && follow?.forward ? follow.forward : null;
@@ -637,7 +762,7 @@ async function boardAt({ time, follow = false, watch = null, back = FOLLOW_BACK 
 /// instant, where it has got to, the milliseconds it has taken, and where
 /// and when following began (`{ board, elapsed }`, once it has).
 const PROGRESS_MS = 150;
-function reporter(id) {
+function reporter(client, id) {
   const began = performance.now();
   let last = 0;
   // Where following began, and when: it goes far slower than running.
@@ -647,7 +772,7 @@ function reporter(id) {
     if (!followed && at.from !== null && at.from !== undefined && at.board >= at.from) followed = { board: at.board, elapsed: now - began };
     if (now - last < PROGRESS_MS) return;
     last = now;
-    postMessage({ type: "rerun", id, ...at, elapsed: now - began, followed });
+    client.send({ type: "rerun", id, ...at, elapsed: now - began, followed });
   };
 }
 
@@ -655,19 +780,21 @@ function reporter(id) {
 /// there with `board`'s options on the way: what a variable's history and
 /// an audit are, read once the re-execution that made them is done. The
 /// panels' own instant is left as it was.
-async function query(id, board, path) {
+async function query(client, id, board, path) {
   const began = performance.now();
-  const container = await boardAt(board, reporter(id));
+  const container = await boardAt(board, reporter(client, id));
   const answer = read(container, path, path);
-  postMessage({ type: "value", id, path, restored: performance.now() - began, ...answer });
+  client.send({ type: "value", id, path, restored: performance.now() - began, ...answer });
 }
 
 /// The machine at `at`, as every path of its store the instant can fill.
 /// `context` says which process and thread the page is looking at (the
 /// running ones when it says nothing) and where it is browsing the files.
-async function seek(at, context = {}, board = null) {
+async function seek(client, at, context = {}, board = null) {
   const began = performance.now();
-  const restored = await stand(at, board);
+  const viewer = board ? await boardAt(board, reporter(client, "stand")) : await stand(at);
+  client.viewer = viewer;
+  const restored = viewer === live ? 0 : performance.now() - began;
   const values = {};
   const statistics = read(viewer, "statistics", "statistics");
   const processes = read(viewer, "processes", "processes");
@@ -691,7 +818,7 @@ async function seek(at, context = {}, board = null) {
     const path = instantiate(pattern, { ...fill, address: registers.rsp, length: 256 });
     values[path] = read(viewer, pattern, path);
   }
-  postMessage({
+  client.send({
     type: "state",
     at: statistics.value?.retired ?? at,
     restored,
@@ -709,15 +836,15 @@ async function seek(at, context = {}, board = null) {
 }
 
 /// One path, read at the instant in view.
-function readOne(id, path) {
-  const answer = viewer ? read(viewer, path, path) : { pattern: path, error: "nothing is loaded" };
-  postMessage({ type: "value", id, path, ...answer });
+function readOne(client, id, path) {
+  const answer = client.viewer ? read(client.viewer, path, path) : { pattern: path, error: "nothing is loaded" };
+  client.send({ type: "value", id, path, ...answer });
 }
 
 /// Live: a request through the edge. The response arrives once the guest
 /// has run far enough to answer, which `advance` drives.
-function request(id, port, body) {
-  if (!edge) return postMessage({ type: "response", id, error: "not a live run" });
+function request(client, id, port, body) {
+  if (!edge) return client.send({ type: "response", id, error: "not a live run" });
   const sent = frontier;
   edge
     .request(port, new TextEncoder().encode(body))
@@ -725,60 +852,74 @@ function request(id, port, body) {
       // The page places the answer on its timeline, so the timeline up to
       // it goes first: a running frontier would otherwise report it later.
       progress();
-      postMessage({ type: "response", id, response: text(response), sent, answered: frontier });
+      client.send({ type: "response", id, response: text(response), sent, answered: frontier });
     })
-    .catch((why) => postMessage({ type: "response", id, error: String(why) }));
+    .catch((why) => client.send({ type: "response", id, error: String(why) }));
 }
 
 /// Live: a connection that stays open, as a terminal's does. What the guest
 /// writes is posted as the frontier runs into it.
-const streams = new Map();
-function openStream(id, port) {
-  if (!edge) return postMessage({ type: "stream", id, ended: true, error: "not a live run" });
+function openStream(client, id, port, binary = false) {
+  if (!edge) return client.send({ type: "stream", id, ended: true, error: "not a live run" });
   const handle = edge.open(port, {
-    onData: (data) => postMessage({ type: "stream", id, data: text(data) }),
+    onData: (data) => client.send({ type: "stream", id, data: binary ? data : text(data) }),
     onClose: () => {
-      streams.delete(id);
-      postMessage({ type: "stream", id, ended: true });
+      client.streams.delete(id);
+      client.send({ type: "stream", id, ended: true });
     },
   });
-  streams.set(id, handle);
+  client.streams.set(id, handle);
 }
 
-onmessage = async (event) => {
-  const message = event.data;
-  // Anything the page sends may be what a parked container waits for.
+/// One message from a client.
+export async function handle(client, message) {
+  // Anything a client sends may be what a parked container waits for.
   wake();
   try {
     if (message.type === "load") await load(message);
-    else if (message.type === "advance") await advance(message.by);
-    else if (message.type === "run") run().catch((why) => postMessage({ type: "error", message: String(why?.stack ?? why) }));
-    else if (message.type === "pause") {
-      // A running frontier answers when its loop ends; one already stopped
-      // answers now, so the page never waits on a pause nothing will end.
-      const was = running;
-      running = false;
-      if (!was) progress({ stopped: true });
-    }
+    else if (message.type === "advance") await advance(message.by, client);
+    else if (message.type === "run") run(client).catch(failed);
+    else if (message.type === "pause") await pause(client);
     else if (message.type === "checkpointing") {
       if (message.every !== undefined) checkpointEvery = message.every;
       if (message.budget !== undefined) budget = message.budget;
     }
-    else if (message.type === "seek") await seek(message.at, message.context, message.board);
-    else if (message.type === "read") readOne(message.id, message.path);
-    else if (message.type === "query") await query(message.id, message.board, message.path);
+    else if (message.type === "seek") await seek(client, message.at, message.context, message.board);
+    else if (message.type === "read") readOne(client, message.id, message.path);
+    else if (message.type === "query") await query(client, message.id, message.board, message.path);
     else if (message.type === "http-port" || message.type === "socket") virtualPort(application, message);
-    else if (message.type === "request") request(message.id, message.port, message.request);
-    else if (message.type === "open") openStream(message.id, message.port);
+    else if (message.type === "request") request(client, message.id, message.port, message.request);
+    else if (message.type === "open") openStream(client, message.id, message.port, message.binary);
     // Text a line at a time, or bytes: a file dropped on the terminal.
     else if (message.type === "write") {
       const bytes = typeof message.data === "string" ? new TextEncoder().encode(message.data) : new Uint8Array(message.data);
-      streams.get(message.id)?.send(bytes);
+      client.streams.get(message.id)?.send(bytes);
+    }
+    else if (message.type === "close") {
+      client.streams.get(message.id)?.close();
+      client.streams.delete(message.id);
     }
     // The page has been granted a USB device: attach it, and the next
     // program to start finds it.
     else if (message.type === "usb") await usb?.refresh();
   } catch (why) {
-    postMessage({ type: "error", message: String(why?.stack ?? why) });
+    client.send({ type: "error", message: String(why?.stack ?? why) });
   }
-};
+}
+
+/// A live run that threw: every client's to know.
+export function failed(why) {
+  tell({ type: "error", message: String(why?.stack ?? why) });
+}
+
+/// Where the session stands, for `store.js`.
+export function standing() {
+  const container = live;
+  let board = null;
+  try {
+    board = container?.value("board") ?? null;
+  } catch {
+    // No board.
+  }
+  return { container, live: live !== null, origin, frontier, finished, running, board, edge, published, checkpoints: checkpoints?.length ?? 0, clients: clients.size, bytecode: settled?.bytecode ?? true };
+}

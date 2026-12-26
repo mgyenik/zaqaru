@@ -29,6 +29,14 @@ fmt:
 test:
     sh scripts/test.sh unit
 
+# Debug a container from the shell, for people and agents: `just debug open pebble`, then `just debug help`.
+debug *args:
+    @node web/debug.mjs "$@"
+
+# Put the same tools to a session held headless and one held by headless Chrome.
+test-headless *args:
+    sh scripts/test.sh headless "$@"
+
 # Switch between every built demo in headless Chrome, timing each switch.
 test-browser *args:
     sh scripts/test.sh browser "$@"

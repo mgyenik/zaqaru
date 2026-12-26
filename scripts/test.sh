@@ -6,10 +6,13 @@
 #   sh scripts/test.sh browser [first-demo]
 #                                 every built demo in headless Chrome: warmed,
 #                                 paused when hidden, and switched between
+#   sh scripts/test.sh headless [demo]
+#                                 a session held by the debug server and one held
+#                                 by headless Chrome, driven by the same tools
 set -eu
 cd "$(dirname "$0")/.."
 
-[ "$#" -gt 0 ] || { printf 'usage: sh scripts/test.sh unit | browser [first-demo]\n' >&2; exit 2; }
+[ "$#" -gt 0 ] || { printf 'usage: sh scripts/test.sh unit | browser [first-demo] | headless [demo]\n' >&2; exit 2; }
 stage=$1
 shift
 
@@ -19,6 +22,7 @@ case "$stage" in
     python3 web/test-demo-build.py
     python3 web/test-serve.py
     ;;
+  headless) exec node web/test-headless.mjs "$@" ;;
   browser) exec node web/test-switch.mjs "$@" ;;
   *) printf 'test: unknown stage: %s\n' "$stage" >&2; exit 2 ;;
 esac

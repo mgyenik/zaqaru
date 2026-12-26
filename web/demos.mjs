@@ -8,7 +8,7 @@ export const demos={
  jupyter:{name:'Jupyter Notebook',module:'./demo/jupyter/jupyter.wasm',snapshot:'./demo/jupyter/jupyter.snapshot',port:8888,token:'zaqaru-demo',path:'notebooks/Welcome.ipynb'},
  hubris:{name:'Hubris',module:'./demo/hubris/hubris.wasm',port:80,terminal:80},
  doom:{name:'Doom',module:'./demo/doom/doom.wasm',port:80,terminal:80},
- pebble:{name:'Pebble Round 2',module:'./demo/pebble/pebble.wasm',port:80,terminal:80},
+ pebble:{name:'Pebble Round 2',module:'./demo/pebble/pebble.wasm',port:80,terminal:80,watch:true},
 };
 // `ready_` is called once the application has drawn what it is for.
 export async function mountApplication(worker,name,ready_=()=>{}){

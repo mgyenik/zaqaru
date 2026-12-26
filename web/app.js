@@ -36,8 +36,22 @@ import { MemoryView } from "./memory.js";
 import { ScreenView } from "./screen.js";
 import { FIELDS, Options, emptySpec, isEmpty, matches } from "./filters.js";
 import { progressHtml } from "./progress.js";
+import { HttpStore, RemoteWorker } from "./remote.js";
 
-const worker = new Worker("./worker.js", { type: "module" });
+/// A demo's application, as its requests are routed: from this page's
+/// origin, below a prefix of its own.
+function applicationOf(demo) {
+  return { ...demo, origin: location.origin, prefix: `/web/virtual/${demoName}/` };
+}
+
+// The session this page looks at: its own, in a Worker, or with
+// `?session=ID` one the server this page came from holds (`headless.mjs`) —
+// run there, or in another browser. The same messages either way, so
+// nothing below asks which, but for how a page joins a run already going.
+const sessionId = new URLSearchParams(location.search).get("session");
+const worker = sessionId
+  ? new RemoteWorker(new HttpStore(new URL("/store", location.href).href).under("sessions", sessionId), webDemo && applicationOf(webDemo))
+  : new Worker("./worker.js", { type: "module" });
 const $ = (id) => document.getElementById(id);
 
 const LIVE_TICK = 4000000; // instructions per advance while playing a tape
@@ -320,8 +334,35 @@ function drawLanes() {
   }
 }
 
+/// Runs what was just loaded — unless this page has joined a run already
+/// going, which stays as whoever is driving it left it.
+function begin({ attached }) {
+  if (!attached && !playing && finished === null) $("play").click();
+}
+
+/// The page as it is while the live run goes on, or is paused, when that
+/// was somebody else's doing.
+function shownPlaying(running) {
+  playing = running ? Number($("speed").value) : null;
+  $("play").textContent = running ? "pause" : "play";
+  applicationState();
+}
+
 worker.onmessage = (event) => {
   const message = event.data;
+  // Another client of the session's — a tool, another page — started or
+  // paused the run.
+  if (message.type === "running") {
+    shownPlaying(message.running);
+    if (!message.running) follow();
+    return;
+  }
+  // This page's session has been offered to a debug server, or could not be.
+  if (message.type === "bridged") {
+    document.body.dataset.bridge = message.id ?? "";
+    $("bridge").textContent = message.id ? `shared as ${message.id}` : `not shared: ${message.error}`;
+    return;
+  }
   if (message.type === "error") {
     $("status").textContent = message.message;
     busy = false;
@@ -357,7 +398,7 @@ worker.onmessage = (event) => {
       if (terminalPort) {
         document.body.classList.add("bench");
         openTerminal();
-        if (!playing && finished === null) $("play").click();
+        begin(message);
       }
     } else {
       $("status").textContent = `${total.toLocaleString()} instructions · ${timeline.length} syscalls · ${exchanges.length} exchanges · ${message.checkpoints.length} checkpoints holding ${mb(message.held)} · ${message.bytecode ? "bytecode" : "interpreter"} · loaded in ${(message.loading / 1000).toFixed(1)} s`;
@@ -368,9 +409,12 @@ worker.onmessage = (event) => {
     if (webDemo) {
       mountApplication(worker, demoName, () => tellShell({ type: "zaqaru-ready" })).catch(error => $("status").textContent = String(error));
       // The application answers only while the live run goes on.
-      if (!playing && finished === null) $("play").click();
+      begin(message);
     }
-    seek(origin);
+    if (message.attached && live) {
+      shownPlaying(message.running);
+      follow();
+    } else seek(origin);
     return;
   }
   if (message.type === "progress") {
@@ -995,7 +1039,7 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel });
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId });
   // A file dropped on the screen goes where one dropped on the terminal
   // does: an app, dropped on a watch, is installed on it.
   element.ondragover = (event) => {
@@ -2381,7 +2425,7 @@ async function loadFiles(moduleFile, tapeFile, snapshotFile, every) {
   const snapshot = snapshotFile ? await snapshotFile.arrayBuffer() : null;
   const publish = $("publish").value.split(",").map((s) => Number(s.trim())).filter(Boolean);
   const budget = Number($("budget").value) / 100;
-  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish, demo: webDemo ? { ...webDemo, origin: location.origin, prefix: `/web/virtual/${demoName}/` } : null }, [module, tape, snapshot].filter(Boolean));
+  worker.postMessage({ type: "load", module, tape, snapshot, checkpointEvery: every, budget, publish, demo: webDemo ? applicationOf(webDemo) : null }, [module, tape, snapshot].filter(Boolean));
 }
 $("load").onclick = () => {
   const module = $("module").files[0];
@@ -2423,6 +2467,9 @@ window.zaqaruDebug = {
   },
   get live() {
     return live;
+  },
+  get screen() {
+    return screenView;
   },
   get responses() {
     return responses;
@@ -2509,7 +2556,13 @@ window.addEventListener("message", (event) => {
     if (!playing && finished === null) $("play").click();
   }
 });
-if (params.get("module")) {
+// `&bridge=PORT` offers this page's session to the debug server on that port
+// of this computer, where `just debug` reads and drives it as one of its own.
+if (params.get("bridge") && !sessionId) {
+  worker.postMessage({ type: "bridge", url: `http://127.0.0.1:${Number(params.get("bridge"))}`, name: demoName ?? document.title, demo: demoName });
+}
+if (sessionId) $("status").textContent = `joining session ${sessionId}…`;
+else if (params.get("module")) {
   $("status").textContent = "fetching…";
   if (params.get("live") !== null) $("publish").value = params.get("live");
   const every = Number(params.get("every") ?? (params.get("snapshot") ? 20000000 : $("every").value));

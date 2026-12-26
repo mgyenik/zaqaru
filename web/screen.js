@@ -70,13 +70,20 @@ const TOUCH_MS = 16;
 
 const hex = (bytes) => bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
 
+/// The door's `zone` line for the time zone here.
+export function zoneLine() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  return `zone ${-new Date().getTimezoneOffset()} ${/^[\w+\/-]+$/.test(zone) ? zone : ""}`.trim();
+}
+
 export class ScreenView {
   /// `body` is the panel's body; `read` reads a store path at the instant
   /// in view; `type` sends a line to the board's front door; `live` says
   /// whether the page is following the live run, whose frames are sent.
   /// `ask(x, y)`, if given, is asked where a pixel came from: an
   /// Alt-click on the screen.
-  constructor(body, { read, type, live = () => false, ask = null }) {
+  constructor(body, { read, type, live = () => false, ask = null, zone = true }) {
+    this.zone = zone;
     this.read = read;
     this.ask = ask;
     this.type = type;
@@ -170,9 +177,9 @@ export class ScreenView {
     this.watch = true;
     // A watch is told its time zone by its phone, and the bench is this
     // one's: the zone here, by its offset and — for its daylight saving,
-    // which the firmware knows by name — its name.
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
-    this.type(`zone ${-new Date().getTimezoneOffset()} ${/^[\w+\/-]+$/.test(zone) ? zone : ""}`.trim());
+    // which the firmware knows by name — its name. Not by a page that has
+    // only joined a run: whoever began it has told it.
+    if (this.zone) this.type(zoneLine());
     const frame = this.canvas.parentElement;
     frame.classList.add("watch");
     this.canvas.classList.toggle("round", round);
