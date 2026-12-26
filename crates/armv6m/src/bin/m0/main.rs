@@ -33,7 +33,7 @@ pub(crate) fn usage() -> ExitCode {
     eprintln!("usage: zaqaru-m0 <final.bin | firmware.elf> [--part stm32g031|stm32g070|stm32h753|pebble|…] [--core m0+|m7|m33] [--ms N] [--quiet]");
     eprintln!("                 [--udp PORT:TEXT] [--ping] [--nor FILE] [--keys USART:MS:HEX,…] [--frames DIR] [--every N] [--peek ADDR:LEN,…]");
     eprintln!("                 [--install MS:APP.pbw] [--zone MS:MINUTES:NAME]");
-    eprintln!("                 [--extflash FILE] [--wall SECONDS] [--press MS:BUTTON:HELD_MS,…] [--touch MS:X:Y:HELD_MS,…] [--qemu MS:PROTOCOL:HEX,…]");
+    eprintln!("                 [--extflash FILE] [--save-flash FILE] [--wall SECONDS] [--press MS:BUTTON:HELD_MS,…] [--touch MS:X:Y:HELD_MS,…] [--qemu MS:PROTOCOL:HEX,…]");
     eprintln!("       zaqaru-m0 serve <final.bin> [--part NAME] [--gdb ADDR] [--listen ADDR] [--archive ZIP] [--board FILE]");
     eprintln!("       zaqaru-m0 door [--listen ADDR] [--probe ADDR] [--archive ZIP] [--humility PATH]");
     eprintln!("       zaqaru-m0 repack <in.zip> <out.zip> [--stored]");
@@ -120,6 +120,7 @@ fn main() -> ExitCode {
     let mut nor = None;
     let mut keys: Vec<(usize, u64, Vec<u8>)> = Vec::new();
     let mut frames_dir = None;
+    let mut save_flash: Option<String> = None;
     let mut every: u64 = 35;
     let mut peeks: Vec<(u32, usize)> = Vec::new();
     let mut extflash = None;
@@ -194,6 +195,10 @@ fn main() -> ExitCode {
             },
             // What time the Pebble machine's clock says at power-on, in
             // seconds since 1970.
+            "--save-flash" => match args.next() {
+                Some(path) => save_flash = Some(path),
+                None => return usage(),
+            },
             "--wall" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(seconds) => wall_clock = seconds,
                 None => return usage(),
@@ -274,9 +279,8 @@ fn main() -> ExitCode {
         }
     }
     machine.set_wall_clock(wall_clock);
-    let watch = matches!(part.family, armv6m::part::Family::Pebble | armv6m::part::Family::Sf32);
-    // The UART its console, and with it the phone, is on.
-    let console_uart = if part.family == armv6m::part::Family::Sf32 { 0 } else { armv6m::pebble::CONSOLE_UART };
+    let watch = machine.is_watch();
+    let console_uart = machine.console_uart().unwrap_or(usize::MAX);
     let mut lines: [Vec<u8>; 4] = Default::default();
     pokes.sort_by_key(|(at, _)| *at);
     let mut pokes = pokes.into_iter().peekable();
@@ -462,6 +466,18 @@ fn main() -> ExitCode {
         let bytes = machine.debug_read(address, length).unwrap_or_default();
         let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
         println!("0x{address:08x}: {}", hex.join(" "));
+    }
+    // Its erased end left off, as an image of it is.
+    if let Some(path) = &save_flash {
+        let flash = &machine.bus.flash;
+        let end = flash.iter().rposition(|&byte| byte != 0xFF).map_or(0, |at| at + 1);
+        match std::fs::write(path, &flash[..end]) {
+            Ok(()) => println!("flash: {end} bytes to {path}"),
+            Err(e) => {
+                eprintln!("zaqaru-m0: {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     if shown_frames > 0 {
         println!(

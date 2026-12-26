@@ -663,6 +663,9 @@ struct Watchdog {
     fed: u64,
 }
 
+/// The UART the firmware's console is on: USART1.
+pub const CONSOLE_UART: usize = 0;
+
 /// What the watch is told of the world around it, by whoever has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct World {
@@ -1081,6 +1084,15 @@ impl Sf32 {
     /// Whether the motor is running.
     pub fn vibrating(&self) -> bool {
         self.board.haptics.running()
+    }
+
+    /// How many times it has started.
+    pub fn buzzes(&self) -> u64 {
+        self.board.haptics.starts
+    }
+
+    pub fn flick(&mut self) {
+        self.board.flick();
     }
 
     pub fn set_wall(&mut self, seconds: u64, now: u64) {

@@ -298,7 +298,7 @@ pub struct Board {
     pub watch: Watch,
 }
 
-/// A watch's own state, for a board that is one — the Pebble machine: the
+/// A watch's own state, for a board that is one — the Pebble machine, or a Round 2: the
 /// time it was told at power-on, what of it is being touched, and what its
 /// firmware has said on the protocol UART.
 #[derive(Debug, Default)]
@@ -443,7 +443,7 @@ fn parse_pin(text: &str) -> Option<(u8, u8)> {
     Some((port, pin))
 }
 
-const MODELLED: &str = "the modelled parts are stm32g030, stm32g031, stm32g070, stm32h743, stm32h753 and pebble";
+const MODELLED: &str = "the modelled parts are stm32g030, stm32g031, stm32g070, stm32h743, stm32h753, pebble and sf32lb52j";
 
 /// How much of what the USARTs sent the board keeps: the tail, for the
 /// page's serial panel.
@@ -782,6 +782,24 @@ impl Board {
                 self.wiring = self.configured.clone();
                 Ok(())
             }
+            // The world around a Round 2, whose own parts measure it.
+            "light" => {
+                let lux: u32 = rest.trim().parse().map_err(|_| format!("light `{}`: expected a brightness in lux", rest.trim()))?;
+                self.machine.change_world(|world| world.lux = lux).then_some(()).ok_or_else(|| format!("the {} has no light sensor", self.chip))
+            }
+            "motion" => {
+                let axes: Option<Vec<i32>> = rest.split_whitespace().map(|word| word.parse().ok()).collect();
+                let motion: [i32; 3] = axes
+                    .and_then(|axes| axes.try_into().ok())
+                    .ok_or_else(|| format!("motion `{}`: expected thousandths of g along x, y and z, `0 0 1000`", rest.trim()))?;
+                self.machine.change_world(|world| world.motion = motion).then_some(()).ok_or_else(|| format!("the {} has no accelerometer", self.chip))
+            }
+            "temperature" if self.machine.round_2().is_some() => {
+                let celsius: f64 =
+                    rest.trim().parse().map_err(|_| format!("temperature `{}`: expected degrees Celsius", rest.trim()))?;
+                self.machine.change_world(|world| world.decicelsius = (celsius * 10.0).round() as i32);
+                Ok(())
+            }
             "temperature" => {
                 let celsius: f64 =
                     rest.trim().parse().map_err(|_| format!("temperature `{}`: expected degrees Celsius", rest.trim()))?;
@@ -855,7 +873,10 @@ impl Board {
             }
             "uart" => {
                 let (port, hex) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
-                let port: usize = port.parse().map_err(|_| format!("uart `{port}`: expected a UART's number, then bytes in hex"))?;
+                let port: usize = match self.machine.console_uart() {
+                    Some(console) if port == "console" => console,
+                    _ => port.parse().map_err(|_| format!("uart `{port}`: expected a UART's number, or `console`, then bytes in hex"))?,
+                };
                 let bytes = parse_hex(hex).ok_or_else(|| format!("uart `{hex}`: expected bytes in hex, `fe ed`"))?;
                 if !self.is_watch() || port >= armv6m::pebble::UARTS.len() {
                     return Err(format!("the {} has no UART{port} to be sent to this way", self.chip));
@@ -874,6 +895,9 @@ impl Board {
                     .ok_or_else(|| format!("qemu `{hex}`: expected a payload in hex, at most {} bytes", armv6m::pebble::protocol::MAX_PAYLOAD))?;
                 if !self.is_watch() {
                     return Err(format!("the {} does not speak the emulator's serial protocol", self.chip));
+                }
+                if self.machine.round_2().is_some() {
+                    return self.happen(protocol, &payload);
                 }
                 for byte in armv6m::pebble::protocol::frame(protocol, &payload) {
                     self.machine.receive(armv6m::pebble::PROTOCOL_UART, byte);
@@ -906,7 +930,7 @@ impl Board {
                 }
             }
             "" => Ok(()),
-            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire`, `rewire`, and a watch `button NAME down|up`, `touch X Y`, `touch up`, `uart N HEX`, `qemu PROTOCOL HEX`, `phone zone MINUTES [NAME]` and `phone install PATH`")),
+            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire`, `rewire`, and a watch `button NAME down|up`, `touch X Y`, `touch up`, `uart N HEX`, `qemu PROTOCOL HEX`, `light LUX`, `motion X Y Z`, `phone zone MINUTES [NAME]` and `phone install PATH`")),
         }
     }
 
@@ -931,7 +955,7 @@ impl Board {
         let now = self.machine.time;
         self.watch.phone.tick(now);
         for byte in self.watch.phone.say() {
-            self.machine.receive(armv6m::pebble::CONSOLE_UART, byte);
+            self.machine.receive(self.machine.console_uart().unwrap_or(0), byte);
         }
     }
 
@@ -954,9 +978,9 @@ impl Board {
         }
     }
 
-    /// Whether the board is a watch: the Pebble machine.
+    /// Whether the board is a watch: the Pebble machine, or a Round 2.
     pub fn is_watch(&self) -> bool {
-        matches!(self.machine.bus.soc, armv6m::bus::Soc::Pebble(_))
+        self.machine.is_watch()
     }
 
     /// Frames onto the board's Ethernet, from the host.
@@ -1033,6 +1057,7 @@ impl Board {
         let pclk: Vec<String> = match self.machine.bus.soc {
             armv6m::bus::Soc::H7(_) => c.pclk.iter().map(|&f| hz(f)).collect(),
             armv6m::bus::Soc::G0(_) | armv6m::bus::Soc::Pebble(_) => vec![hz(c.pclk[0])],
+            armv6m::bus::Soc::Sf32(_) => c.pclk[..2].iter().map(|&f| hz(f)).collect(),
         };
         format!("core {}, AHB {}, APB {}", hz(c.core), hz(c.hclk), pclk.join(" / "))
     }
@@ -1157,6 +1182,7 @@ impl Board {
         if self.trace.len() > TRACE_KEPT {
             self.trace.drain(..self.trace.len() - TRACE_KEPT);
         }
+        self.feel();
         let events: Vec<Event> = self.machine.events.drain(..).collect();
         for event in events {
             match event {
@@ -1186,11 +1212,11 @@ impl Board {
                 // and one a radio's.
                 Event::Serial { time, byte } if self.is_watch() => {
                     let port = usize::from(byte.port);
-                    if port == armv6m::pebble::PROTOCOL_UART {
+                    if port == armv6m::pebble::PROTOCOL_UART && self.machine.round_2().is_none() {
                         if let Some((protocol, payload)) = self.watch.deframer.feed(byte.byte) {
                             self.said(time, protocol, &payload);
                         }
-                    } else if port == armv6m::pebble::CONSOLE_UART {
+                    } else if Some(port) == self.machine.console_uart() {
                         // The console's frames are the phone's; the rest is
                         // the firmware's log and its shell.
                         let mut text = Vec::new();
@@ -1238,6 +1264,33 @@ impl Board {
                     ));
                 }
             }
+        }
+    }
+
+    /// What a frame of the emulator's serial protocol tells its firmware,
+    /// made to happen to a Round 2: what its parts can measure, they do.
+    fn happen(&mut self, protocol: u16, payload: &[u8]) -> Result<(), String> {
+        use armv6m::pebble::protocol::{BATTERY, TAP};
+        match (protocol, payload) {
+            (TAP, _) => {
+                self.machine.flick();
+                Ok(())
+            }
+            (BATTERY, &[percent, plugged, ..]) if percent <= 100 => {
+                self.machine.change_world(|world| (world.battery, world.plugged) = (percent, plugged != 0));
+                Ok(())
+            }
+            _ => Err("a Round 2 is not told this: it has a radio and settings of its own, and parts that measure its battery, motion, light and temperature".into()),
+        }
+    }
+
+    /// The motor of a Round 2, by what its driver is doing.
+    fn feel(&mut self) {
+        let Some((on, buzzes)) = self.machine.round_2().map(|soc| (soc.vibrating(), soc.buzzes())) else { return };
+        if buzzes != self.watch.buzzes || on != self.watch.vibrating {
+            let at = self.ms(self.machine.time);
+            self.console.push(format!("[board {at:>10.3} ms] the watch {} vibrating", if on { "is" } else { "stopped" }));
+            (self.watch.vibrating, self.watch.buzzes) = (on, buzzes);
         }
     }
 
@@ -3055,6 +3108,22 @@ mod tests {
             assert!(nucleo.command(line).is_err(), "{line}");
         }
         assert!(nucleo.json().contains(r#""watch":null"#));
+    }
+
+    #[test]
+    fn a_round_2s_world_is_what_its_parts_measure() {
+        let mut board = watch();
+        board.machine = Machine::new(armv6m::part::Part::named("sf32lb52j").unwrap(), &[]).unwrap();
+        board.chip = "sf32lb52j".into();
+        for line in ["qemu 5 3201", "light 20", "motion 0 1000 0", "temperature 31.5", "qemu 2 0201", "uart console 0d", "button select down"] {
+            board.command(line).unwrap_or_else(|why| panic!("{line}: {why}"));
+        }
+        let world = board.machine.round_2().unwrap().world();
+        assert_eq!((world.battery, world.plugged, world.lux, world.motion, world.decicelsius), (50, true, 20, [0, 1000, 0], 315));
+        // Its Bluetooth and its settings are its own.
+        assert!(board.command("qemu 3 01").is_err());
+        assert!(board.command("light dim").is_err());
+        assert!(watch().command("light 20").is_err(), "the emulator board has no light sensor");
     }
 
     #[test]

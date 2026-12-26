@@ -1077,6 +1077,49 @@ impl Machine {
         }
     }
 
+    /// Whether the board is a watch: Pebble OS's emulator board, or a
+    /// Pebble Round 2 itself.
+    pub fn is_watch(&self) -> bool {
+        self.console_uart().is_some()
+    }
+
+    /// The UART a watch's console is on, for a board that is one.
+    pub fn console_uart(&self) -> Option<usize> {
+        match self.bus.soc {
+            crate::bus::Soc::Pebble(_) => Some(pebble::CONSOLE_UART),
+            crate::bus::Soc::Sf32(_) => Some(sf32::CONSOLE_UART),
+            _ => None,
+        }
+    }
+
+    /// The Round 2 itself, whose parts measure the world around it.
+    pub fn round_2(&self) -> Option<&sf32::Sf32> {
+        match &self.bus.soc {
+            crate::bus::Soc::Sf32(soc) => Some(soc),
+            _ => None,
+        }
+    }
+
+    /// Changes the world around a Round 2. False if the board is not one.
+    pub fn change_world(&mut self, change: impl FnOnce(&mut sf32::World)) -> bool {
+        self.sync_systick();
+        let now = self.time;
+        let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc else { return false };
+        let mut world = soc.world().clone();
+        change(&mut world);
+        soc.set_world(world, now);
+        self.sync_systick();
+        self.sample_interrupts();
+        true
+    }
+
+    /// Flicks the wrist a Round 2 is on. False if the board is not one.
+    pub fn flick(&mut self) -> bool {
+        let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc else { return false };
+        soc.flick();
+        true
+    }
+
     /// Puts `contents` at the start of the Pebble machine's external
     /// flash, which is otherwise erased.
     pub fn load_external_flash(&mut self, contents: &[u8]) -> Result<(), String> {

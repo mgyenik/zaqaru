@@ -51,21 +51,31 @@ pub struct Nor {
 }
 
 const SECURITY: usize = 2048;
+/// The revision of the hardware modelled, and a serial number no maker's.
+const HARDWARE: &str = "DVT2";
+const SERIAL: &str = "ZAQARU000001";
 /// SR2's QE, and SUS1.
 const QE: u8 = 1 << 1;
 const SUS: u8 = 1 << 7;
 
 impl Default for Nor {
     fn default() -> Nor {
+        // As the factory left it: the watch's version and serial numbers in
+        // the first security register, each a string in 32 bytes, locked.
+        let mut security = vec![0xFF; 3 * SECURITY];
+        for (cell, value) in [(0x00, HARDWARE), (0x20, SERIAL), (0x40, SERIAL)] {
+            security[cell..cell + value.len()].copy_from_slice(value.as_bytes());
+            security[cell + value.len()] = 0;
+        }
         Nor {
-            status: [0, QE, 0],
+            status: [0, QE | 1 << 3, 0],
             enabled: false,
             four_byte: false,
             asleep: false,
             reset_armed: false,
             busy: None,
             suspended: None,
-            security: vec![0xFF; 3 * SECURITY],
+            security,
             now: 0,
         }
     }

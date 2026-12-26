@@ -183,6 +183,10 @@ const WATCH_HELP: &str = "\
                             wrist is: wakes the backlight
     battery PCT [charging]  what the battery says it holds, and whether the
                             charger is on
+    light LUX               how bright it is around a Round 2: its own
+                            light sensor measures it
+    motion X Y Z            which way up a Round 2 is held, in thousandths
+                            of g: `0 0 1000` lies on a table
     phone on|off            whether a phone is connected: the launcher's
                             Settings row shows it
     hours 12|24             the clock's style, where the time is written
@@ -259,7 +263,7 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                     out.write_all(format!("{why}\n").as_bytes())?;
                 }
             }
-            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install")) if door.watch => {
+            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "light" | "motion")) if door.watch => {
                 let said = match watch_command(verb, &words[1..]) {
                     Ok(said) => said,
                     Err(why) => why,
@@ -425,6 +429,10 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
             }
             phone(&format!("phone zone {minutes} {name}"))
         }
+        "light" | "motion" => {
+            tell(&format!("{verb} {}", args.join(" ")))?;
+            Ok(format!("the watch's {verb} is {}", args.join(" ")))
+        }
         "apps" => Ok(apps()),
         "install" => match args {
             [name] => install(name),
@@ -463,7 +471,7 @@ fn typed(line: &str) -> Result<String, String> {
     let last = |status: &str| console_lines(status).last().map_or(0, |&(number, _)| number);
     let before = last(&console_now()?);
     let hex: String = line.bytes().chain([b'\r']).map(|byte| format!("{byte:02x}")).collect();
-    tell(&format!("uart {} {hex}", armv6m::pebble::CONSOLE_UART))?;
+    tell(&format!("uart console {hex}"))?;
     let (mut seen, mut quiet) = (before, 0);
     for _ in 0..60 {
         wait(50);

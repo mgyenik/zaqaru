@@ -46,6 +46,8 @@ pub struct Accel {
     /// The wake-up function's latch: the axes that did it.
     woke: u8,
     motion: [i32; 3],
+    /// A flick of the wrist: what is left of it, a sample each.
+    flick: VecDeque<[i32; 3]>,
 }
 
 mod lis {
@@ -77,6 +79,7 @@ impl Default for Accel {
             next: None,
             woke: 0,
             motion: World::default().motion,
+            flick: VecDeque::new(),
         };
         accel.regs[0x0F] = 0x44;
         accel.regs[lis::CTRL2] = 0x04;
@@ -97,8 +100,9 @@ impl Accel {
 
     /// What it measures: the watch's motion along its own axes, of which x
     /// is mounted the other way round.
-    fn measure(&self) -> [i16; 3] {
-        let [x, y, z] = self.motion;
+    fn measure(&mut self) -> [i16; 3] {
+        let flick = self.flick.pop_front().unwrap_or_default();
+        let [x, y, z] = std::array::from_fn(|axis| self.motion[axis] + flick[axis]);
         let scale = 2000 << (self.regs[lis::CTRL6] >> 4 & 3);
         [-x, y, z].map(|mg| ((mg * 2048 / scale).clamp(-2048, 2047) << 4) as i16)
     }
@@ -601,12 +605,14 @@ pub struct Haptics {
     addressed: bool,
     /// Playing, until then if it ends by itself.
     playing: Option<Option<u64>>,
+    /// How many times it has begun to.
+    pub starts: u64,
     millivolts: u32,
 }
 
 impl Haptics {
     pub fn power(&mut self, on: bool) {
-        *self = Haptics { on, regs: vec![0; 256], millivolts: self.millivolts, ..Haptics::default() };
+        *self = Haptics { on, regs: vec![0; 256], millivolts: self.millivolts, starts: self.starts, ..Haptics::default() };
     }
 
     pub fn running(&self) -> bool {
@@ -646,6 +652,7 @@ impl Haptics {
                 if byte & 0b10 != 0 {
                     self.playing = None;
                 } else if byte & 1 != 0 {
+                    self.starts += u64::from(self.playing.is_none());
                     self.playing = match self.regs[0x08] & 3 {
                         // A cycle of 50 samples at 12 kHz, looped.
                         0 => match self.regs[0x12] >> 4 {
@@ -721,6 +728,11 @@ impl Board {
 
     pub fn wired(&self) -> Vec<String> {
         PARTS.iter().map(|(bus, address, name)| format!("I2C{} {address:#04x} {name}", bus + 1)).collect()
+    }
+
+    /// The wrist flicked, as it is to see the time.
+    pub fn flick(&mut self) {
+        self.accel.flick = [[300, 900, 700], [-400, -1100, -900], [500, 1300, 800], [-300, -900, -700], [200, 500, 300], [-100, -200, -100]].into();
     }
 
     pub fn set_world(&mut self, world: World, _now: u64) {
