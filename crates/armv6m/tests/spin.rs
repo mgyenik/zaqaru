@@ -88,3 +88,80 @@ fn polling_a_counter_that_runs_by_itself_is_not_skipped() {
     assert_eq!(m.skipped, 0);
 }
 
+
+/// A Round 2 waiting as Pebble OS's `pbl_busy_wait_us` is compiled to, with
+/// `compare` for its last comparison: r1 is the count, r3 51,200.
+fn counted_wait(compare: &[u16]) -> Machine {
+    let mut code = vec![
+        0xF04F, 0x20E0, // mov.w r0, #0xE000E000
+        0xF241, 0x0200, // movw r2, #0x1000
+        0xF2CE, 0x0200, // movt r2, #0xE000: the DWT
+        0x23C8, // movs r3, #200
+        0x021B, // lsls r3, r3, #8
+        0x2400, // movs r4, #0
+        0xF8D0, 0x1DFC, // loop: ldr.w r1, [r0, #0xDFC]
+        0x01CD, // lsls r5, r1, #7
+        0xD502, // bpl on
+        0x6811, // ldr r1, [r2]
+        0x07C9, // lsls r1, r1, #31
+        0xD409, // bmi tail
+        0xF8D0, 0x1DFC, // on: ldr.w r1, [r0, #0xDFC]
+        0xF041, 0x7180, // orr r1, r1, #TRCENA
+        0xF8C0, 0x1DFC, // str.w r1, [r0, #0xDFC]
+        0x6811, // ldr r1, [r2]
+        0xF041, 0x0101, // orr r1, r1, #CYCCNTENA
+        0x6011, // str r1, [r2]
+        0x6851, // tail: ldr r1, [r2, #4]
+        0x4421, // add r1, r4
+    ];
+    code.extend(compare);
+    // blo loop, whose first halfword is the tenth.
+    code.push(0xD300 | (9 - (code.len() as i32 + 2)) as u16 & 0xFF);
+    code.push(0xBE00); // bkpt #0
+    // With no flash table, the boot ROM starts what is at 0x10000.
+    let mut flash = vec![0xFF; 0x1_0000];
+    flash.extend([0x2000_4000u32, 0x1201_0009].into_iter().flat_map(u32::to_le_bytes));
+    flash.extend(code.iter().flat_map(|half| half.to_le_bytes()));
+    Machine::new(armv6m::part::SF32LB52J, &flash).unwrap()
+}
+
+#[test]
+fn a_wait_on_the_cycle_counter_comes_out_as_running_it_does() {
+    // cmp r1, r3; and cmp.w r1, #0x10000.
+    for (compare, limit) in [(&[0x4299][..], 51_200), (&[0xF5B1, 0x3F80][..], 0x1_0000)] {
+        let mut skipping = counted_wait(compare);
+        let outcome = skipping.run_until(1000 * PS_PER_MS, u64::MAX);
+        assert!(!matches!(outcome, Outcome::Budget), "{outcome:?}");
+        assert!(skipping.skipped > 0 && skipping.cpu.r[1] >= limit && skipping.cpu.r[1] < limit + 100, "{}", skipping.cpu.r[1]);
+
+        // One instruction at a time, there is no iteration to skip.
+        let mut running = counted_wait(compare);
+        let stepped = loop {
+            match running.run_until(1000 * PS_PER_MS, 1) {
+                Outcome::Budget => {}
+                outcome => break outcome,
+            }
+        };
+        assert_eq!(running.skipped, 0);
+        assert_eq!(stepped, outcome);
+        assert_eq!((running.time, running.retired, &running.cpu), (skipping.time, skipping.retired, &skipping.cpu));
+
+        // Stopped anywhere in the middle, it is where running it is.
+        for ps in [1_000_000, 77_777_777, 150_000_001] {
+            let (mut skipping, mut running) = (counted_wait(compare), counted_wait(compare));
+            skipping.run_until(ps, u64::MAX);
+            while running.time < ps {
+                running.run_until(ps, 1);
+            }
+            assert_eq!((running.time, running.retired, &running.cpu), (skipping.time, skipping.retired, &skipping.cpu), "at {ps} ps");
+        }
+    }
+}
+
+#[test]
+fn a_wait_on_the_cycle_counter_of_another_shape_is_run() {
+    // cmp r3, r1: over the limit, not under it.
+    let mut m = counted_wait(&[0x428B]);
+    m.run_until(PS_PER_MS, u64::MAX);
+    assert_eq!(m.skipped, 0);
+}

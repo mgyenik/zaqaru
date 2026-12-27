@@ -152,11 +152,17 @@ impl Machine {
         self.stall += self.timing.data(addr, false);
         // A load a busy wait may not make: one that pops a FIFO, or reads a
         // counter that runs by itself — SysTick's, the DWT's, a timer's.
+        // The DWT's cycle counter is counted, as one way of waiting on it
+        // is known (see `Machine::counted`), and its control is no counter.
         let pops = addr >= 0x4000_0000 && addr < 0xE000_0000 && self.bus.soc.impure(addr);
         if addr >= 0x4000_0000
             && (pops || (0xE000_E018..0xE000_E01C).contains(&addr) || (0xE000_1000..0xE000_2000).contains(&addr))
         {
-            self.spin.clean = false;
+            match (addr, size) {
+                (0xE000_1000, 4) => {}
+                (0xE000_1004, 4) => self.spin.counts += 1,
+                _ => self.spin.clean = false,
+            }
         }
         let value = match self.traced(addr, size) {
             true => self.debug_register(addr, false).unwrap_or(0),
@@ -327,7 +333,7 @@ impl Machine {
             // Backward, to a loop's head: what the busy wait detector
             // looks at.
             if self.cpu.pc < pc {
-                self.looped = Some(self.cpu.pc);
+                self.looped = Some((self.cpu.pc, pc));
             }
         }
         result

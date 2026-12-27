@@ -229,7 +229,7 @@ pub struct Machine {
     /// A loop's head the last instruction branched back to, for the busy
     /// wait detector (see [`Machine::spin`]); what it last saw there; and
     /// what it has counted since.
-    pub(crate) looped: Option<u32>,
+    pub(crate) looped: Option<(u32, u32)>,
     spin: Spin,
     pub(crate) stores: u64,
     pub(crate) entries: u64,
@@ -294,7 +294,12 @@ struct Spin {
     due: u64,
     /// Cleared by a load a busy wait may not make.
     clean: bool,
+    /// How many times the iteration read the DWT's cycle counter.
+    counts: u32,
 }
+
+/// The instructions one iteration of the wait [`Machine::counted`] knows is.
+const COUNTED_WAIT: u64 = 10;
 
 /// Granules remembered per kind of access.
 const GRANTS: usize = 64;
@@ -617,8 +622,8 @@ impl Machine {
             }
             self.retired += 1;
             self.charge_stalls(1);
-            if let Some(head) = self.looped.take() {
-                self.spin(head, until, last);
+            if let Some((head, branch)) = self.looped.take() {
+                self.spin(head, branch, until, last);
             }
         }
         Outcome::Budget
@@ -733,22 +738,40 @@ impl Machine {
     /// as run: their cycles, their time and their instructions, up to the
     /// last that ends before the event; the loop then goes on, and sees
     /// what the event changed when it comes.
-    fn spin(&mut self, head: u32, until: u64, last: u64) {
-        let same = self.spin.clean
+    ///
+    /// Or a wait on the cycle counter, which differs in the one register
+    /// the count is in, and by what the iteration took: see
+    /// [`Machine::counted`].
+    fn spin(&mut self, head: u32, branch: u32, until: u64, last: u64) {
+        let alike = self.spin.clean
             && self.spin.head == head
             && self.spin.stores == self.stores
             && self.spin.entries == self.entries
-            && self.spin.due == self.tick_due
-            && self.spin.cpu == self.cpu;
-        if same {
-            let cycles = self.cycles - self.spin.cycles;
+            && self.spin.due == self.tick_due;
+        let cycles = self.cycles - self.spin.cycles;
+        let each = self.retired - self.spin.retired;
+        let counted = match self.spin.counts {
+            1 if alike && each == COUNTED_WAIT => self.counted(head, branch, cycles),
+            _ => None,
+        };
+        if counted.is_some() || alike && self.spin.counts == 0 && self.spin.cpu == self.cpu {
             let per = cycles * self.period;
             let to = self.tick_due.min(until);
-            let each = self.retired - self.spin.retired;
             if per > 0 && to > self.time && each > 0 {
                 // Not past the last instruction the run may retire either:
                 // the iterations short of it are skipped, the rest run.
-                let n = ((to - self.time - 1) / per).min((last - self.retired) / each);
+                let mut n = ((to - self.time - 1) / per).min((last - self.retired) / each);
+                if let Some((register, limit)) = counted {
+                    // Nor past the last that finds the count short of the
+                    // limit; and the register and the flags are as it
+                    // leaves them.
+                    let count = self.cpu.r[register];
+                    n = n.min(u64::from(limit - 1 - count) / cycles);
+                    let count = count + (n * cycles) as u32;
+                    let (left, carry, overflow) = exec::add_with_carry(count, !limit, true);
+                    self.cpu.r[register] = count;
+                    (self.cpu.n, self.cpu.z, self.cpu.c, self.cpu.v) = (left >> 31 != 0, left == 0, carry, overflow);
+                }
                 self.cycles += n * cycles;
                 self.time += n * per;
                 self.retired += n * each;
@@ -764,7 +787,65 @@ impl Machine {
             retired: self.retired,
             due: self.tick_due,
             clean: true,
+            counts: 0,
         };
+    }
+
+    /// Whether the loop from `head` to the branch at `branch` is a wait on
+    /// the DWT's cycle counter as Pebble OS's `pbl_busy_wait_us` compiles
+    /// to — see that the counter is on, read it, add a constant, and go
+    /// round while that is under a limit — and has just gone round once in
+    /// `cycles`, changing nothing else. If so, the register the count is in,
+    /// and the limit, which it is under.
+    ///
+    /// Any other loop that reads the counter could do anything at any
+    /// count, and is run.
+    fn counted(&self, head: u32, branch: u32, cycles: u64) -> Option<(usize, u32)> {
+        if self.provenance.is_some() {
+            return None;
+        }
+        let half = |addr: u32| self.bus.peek(addr, 2).ok();
+        // ldr.w x, [b, #0xDFC]; lsls _, x, #7; bpl …; ldr x, [d];
+        // lsls _, x, #31; bmi tail
+        let (first, second) = (half(head)?, half(head + 2)?);
+        let (b, x) = ((first & 0xF) as usize, second >> 12);
+        if first & 0xFFF0 != 0xF8D0 || second & 0xFFF != 0xDFC || x > 7 || b > 12 || self.cpu.r[b] != 0xE000_E000 {
+            return None;
+        }
+        let load = half(head + 8)?;
+        let d = load >> 3 & 7;
+        let ahead = |addr: u32, condition: u32| half(addr).filter(|op| op & 0xFF80 == condition).map(|op| addr + 4 + 2 * (op & 0x7F));
+        if half(head + 4)? & 0xFFF8 != 0x01C0 | x << 3 || load != 0x6800 | d << 3 | x || half(head + 10)? & 0xFFF8 != 0x07C0 | x << 3 || self.cpu.r[d as usize] != 0xE000_1000 {
+            return None;
+        }
+        ahead(head + 6, 0xD500)?;
+        // tail: ldr x, [d, #4]; add x, s; cmp x, limit; blo head
+        let tail = ahead(head + 12, 0xD400)?;
+        let add = half(tail + 2)?;
+        let s = add >> 3 & 0xF;
+        if half(tail)? != 0x6840 | d << 3 | x || add & 0xFF87 != 0x4400 | x || s > 12 {
+            return None;
+        }
+        let compare = half(tail + 4)?;
+        let (limit, end) = if compare & 0xFFC7 == 0x4280 | x {
+            let m = compare >> 3 & 7;
+            (if m == x { return None } else { self.cpu.r[m as usize] }, tail + 6)
+        } else if compare & 0xFBFF == 0xF1B0 | x && half(tail + 6)? & 0x8F00 == 0x0F00 {
+            let rest = half(tail + 6)?;
+            (thumb2::thumb_expand_imm_c((compare >> 10 & 1) << 11 | (rest >> 12 & 7) << 8 | rest & 0xFF, false)?.0, tail + 8)
+        } else {
+            return None;
+        };
+        if end != branch || half(branch)? & 0xFF00 != 0xD300 || [b as u32, d, s].contains(&x) {
+            return None;
+        }
+        // Only the count is another, and by what the iteration took.
+        let x = x as usize;
+        let mut before = self.spin.cpu.clone();
+        let count = before.r[x].wrapping_add(cycles as u32);
+        before.r[x] = count;
+        (before.n, before.z, before.c, before.v) = (self.cpu.n, self.cpu.z, self.cpu.c, self.cpu.v);
+        (before == self.cpu && count < limit).then_some((x, limit))
     }
 
     /// When the next timed event is due, in picoseconds: SysTick reaching
