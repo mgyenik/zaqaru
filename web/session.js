@@ -933,7 +933,7 @@ export async function handle(client, message) {
     // Someone talks to the page, for a board that listens.
     else if (message.type === "microphone") {
       if (message.begin) microphone.begin();
-      else if (message.samples) microphone.hear(Int16Array.from(message.samples));
+      else if (message.samples) microphone.hear(message.samples);
       else if (message.end) microphone.end();
     }
     // The page has been granted a USB device: attach it, and the next

@@ -6,30 +6,31 @@ import { decodeFrames } from "./speex/speex.js";
 import { textOf } from "./words.js";
 
 const path = (...segments) => segments.map((segment) => new TextEncoder().encode(segment));
+const hear = (microphone, samples) => microphone.hear(new Uint8Array(Int16Array.from(samples).buffer));
 const ask = (microphone, most) => microphone.read(path("services", "microphone", "pending", String(most)));
 
 test("sound is given once some is in hand, in order, and all of it", () => {
   const microphone = new Microphone();
   assert.equal(ask(microphone, 6400), null);
   microphone.begin();
-  microphone.hear(Int16Array.from({ length: 1500 }, (_, n) => n));
+  hear(microphone, Array.from({ length: 1500 }, (_, n) => n));
   assert.equal(ask(microphone, 6400), null, "too little yet: a gap would be silence");
-  microphone.hear(Int16Array.from({ length: 500 }, (_, n) => 1500 + n));
+  hear(microphone, Array.from({ length: 500 }, (_, n) => 1500 + n));
   const heard = [];
   for (let some; (some = ask(microphone, 1400)); ) heard.push(...new Int16Array(some.buffer));
   assert.deepEqual(heard, Array.from({ length: 2000 }, (_, n) => n));
-  microphone.hear(new Int16Array(10));
+  hear(microphone, new Int16Array(10));
   assert.equal(ask(microphone, 6400), null);
   microphone.end();
   assert.equal(ask(microphone, 6400).length, 20, "the last is given, however little");
-  microphone.hear(new Int16Array(5000));
+  hear(microphone, new Int16Array(5000));
   microphone.begin();
   assert.equal(ask(microphone, 6400), null, "what was left is not heard with what is said next");
 });
 
 test("a watch that never listens does not fill the page's memory", () => {
   const microphone = new Microphone();
-  for (let n = 0; n < 100; n++) microphone.hear(new Int16Array(16000));
+  for (let n = 0; n < 100; n++) hear(microphone, new Int16Array(16000));
   assert.ok(microphone.length <= 60 * 16000);
 });
 

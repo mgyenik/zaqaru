@@ -9,14 +9,18 @@
 // and the watch is to be told what was said, made out from what its phone
 // heard.
 //
+// With HEADLESS=1 the watch is a headless session's, and the page has joined
+// it; and going back to when it was being talked to finds the same memory.
+//
 // The recording is made with macOS's `say`, or is SPEECH: a mono WAV, 16 bits
 // at 48,000 a second. HEARD names a WAV to write what the phone heard to.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browse, serve } from "./test-chrome.mjs";
+import { browse, root, serve } from "./test-chrome.mjs";
 
 const demo = process.argv[2] ?? "round2";
 const started = Date.now();
@@ -49,19 +53,30 @@ function alike(a, b) {
   return best;
 }
 
-const server = await serve();
+let server = null;
 let page;
+let debug;
+let id;
+if (process.env.HEADLESS) {
+  const child = spawn(process.execPath, [join(root, "web/headless.mjs"), "--port", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+  const url = /http:\S+?:\d+/.exec(String((await once(child.stdout, "data"))[0]))[0];
+  const port = new URL(url).port;
+  server = { url, close: () => child.kill() };
+  debug = (...args) => new Promise((resolve, reject) => execFile(process.execPath, [join(root, "web/debug.mjs"), ...args], { env: { ...process.env, ZAQARU_DEBUG_PORT: port }, maxBuffer: 1 << 26 }, (error, out, err) => (error ? reject(Error(`${args.join(" ")}: ${err}`)) : resolve(out.trim()))));
+  id = await debug("open", demo);
+} else server = await serve();
 try {
   // Chrome's audio service, in its sandbox, cannot read the recording, and
   // is silent: this test's Chrome has it in the browser's own process.
-  page = await browse(`${server.url}/web/?demo=${demo}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${speech}%noloop`, "--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess", "--autoplay-policy=no-user-gesture-required"]);
+  page = await browse(id ? await debug("page", id) : `${server.url}/web/?demo=${demo}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${speech}%noloop`, "--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess", "--autoplay-policy=no-user-gesture-required"]);
   const { evaluate, until } = page;
   const press = async (code) => {
     await evaluate(`new Promise((done) => { const c = document.querySelector(".screen-canvas"); c.focus(); c.dispatchEvent(new KeyboardEvent("keydown", { code: "${code}" })); setTimeout(() => { c.dispatchEvent(new KeyboardEvent("keyup", { code: "${code}" })); setTimeout(done, 1500); }, 150); })`);
   };
   const phone = async (name) => {
     await evaluate(`document.querySelector(".watch-said").dataset.state = "", [...document.querySelectorAll(".watch-phone button")].find((b) => b.textContent === "${name}").click()`);
-    await until(name, `document.querySelector(".watch-said").dataset.state === "ok"`, 60);
+    await until(name, `document.querySelector(".watch-said").dataset.state === "ok"`, 60)
+      .catch(async (error) => { throw Error(`${error.message}; beside the watch: ${await evaluate(`document.querySelector(".watch-said").outerHTML + document.getElementById("play").textContent`)}`); });
   };
   await until("the watch, and its button to talk", `!!document.querySelector(".watch-talk")`);
   if (process.env.WORDS) {
@@ -79,7 +94,16 @@ try {
   log(`the watch listens, ${before} outcomes so far`);
   const talk = (type) => evaluate(`document.querySelector(".watch-talk").dispatchEvent(new KeyboardEvent("${type}", { code: "Space" }))`);
   await talk("keydown");
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  let mid = null;
+  if (id) {
+    // As it is now, mid-sentence: to be found again once it is past.
+    await debug("pause", id);
+    const { board } = JSON.parse(await debug("status", id, "--max", "0"));
+    mid = { at: `${board.time_ps}ps`, memory: await debug("read", id, "board/digest/memory") };
+    await debug("run", id);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1500));
   await talk("keyup");
   await until("the phone to have heard it", `!!window.zaqaruHeard`, 30)
     .catch(async (error) => { throw Error(`${error.message}; beside the watch: ${await evaluate(`document.querySelector(".watch-said").textContent`)}\n${JSON.stringify(await evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone)`))}`); });
@@ -99,6 +123,12 @@ try {
   const likeness = alike(loudness(said, 48000), loudness(heard, 16000));
   log(`it is ${(100 * likeness).toFixed(0)}% like what was said`);
   assert.ok(likeness > 0.85, "what the phone heard is not what was said");
+  if (mid) {
+    await debug("read", id, "board/digest/memory", "--at", "3s");
+    const past = async () => debug("read", id, "board/digest/memory", "--at", mid.at);
+    assert.equal(await past(), mid.memory, "talked to again, the watch is not as it was");
+    log("gone back to, it hears the same");
+  }
   assert.ok(await evaluate(`!document.querySelector(".watch-heard").hidden`), "what was heard cannot be played");
   if (process.env.WORDS) {
     const made = await until("its words", `(({ textContent, dataset }) => (/made out|speech/.test(textContent) && dataset.state !== "busy" ? textContent : ""))(document.querySelector(".watch-said"))`, 15);

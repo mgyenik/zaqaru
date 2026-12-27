@@ -32,6 +32,7 @@ case "$stage" in
   watch)
     # One after another: each is a browser and a watch.
     for test in install live companion talk; do node "web/test-$test.mjs" "${1:-round2}"; done
+    HEADLESS=1 node web/test-talk.mjs "${1:-round2}"
     ;;
   *) printf 'test: unknown stage: %s\n' "$stage" >&2; exit 2 ;;
 esac

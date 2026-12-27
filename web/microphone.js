@@ -38,7 +38,9 @@ export class Microphone {
     this.clear();
   }
 
-  hear(samples) {
+  /// Takes samples, as bytes: they may have come from a page elsewhere.
+  hear(bytes) {
+    const samples = new Int16Array(bytes.slice().buffer);
     this.pieces.push(samples);
     this.length += samples.length;
     while (this.length > KEPT) this.length -= this.pieces.shift().length;
@@ -125,7 +127,7 @@ export class Talk {
       throw error;
     }
     const node = new AudioWorkletNode(context, "tap", { numberOfOutputs: 0 });
-    node.port.onmessage = ({ data }) => this.tell({ samples: data });
+    node.port.onmessage = ({ data }) => this.tell({ samples: new Uint8Array(data.buffer) });
     context.createMediaStreamSource(stream).connect(node);
     return { context, stream, node };
   }
