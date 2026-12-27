@@ -13,8 +13,10 @@
 
 const RATE = 16000;
 /// How much is in hand before any is given, in samples: sound comes from the
-/// page in pieces, unevenly, and a gap would be heard as silence.
-const AHEAD = RATE / 10;
+/// page in pieces, unevenly, and a watch that was held up catches up faster
+/// than anyone talks: what it finds missing then it hears as silence, in the
+/// middle of a word. Dictation does not mind being this much late.
+const AHEAD = 0.6 * RATE;
 /// How much is kept for a watch that is not listening yet, or is slow.
 const KEPT = 60 * RATE;
 /// The loudest sample there is: the firmware makes them three times as loud,
@@ -96,6 +98,7 @@ const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
 export class Talk {
   constructor(tell) {
     this.tell = tell;
+    this.heard = false; // anything, since it began
     this.hearing = null; // a promise of { context, stream, node }
   }
 
@@ -103,6 +106,7 @@ export class Talk {
   async start() {
     if (this.hearing) return;
     if (!navigator.mediaDevices) throw Error("a browser gives a page its microphone only at https: or on localhost");
+    this.heard = false;
     this.tell({ begin: true });
     this.hearing = this.open();
     this.hearing.catch(() => (this.hearing = null));
@@ -127,18 +131,23 @@ export class Talk {
       throw error;
     }
     const node = new AudioWorkletNode(context, "tap", { numberOfOutputs: 0 });
-    node.port.onmessage = ({ data }) => this.tell({ samples: new Uint8Array(data.buffer) });
+    node.port.onmessage = ({ data }) => {
+      this.heard = true;
+      this.tell({ samples: new Uint8Array(data.buffer) });
+    };
     context.createMediaStreamSource(stream).connect(node);
     return { context, stream, node };
   }
 
-  /// Ends, and lets the microphone go.
+  /// Ends, and lets the microphone go: false if it was not open in time to
+  /// hear anything.
   async stop() {
     const hearing = await this.hearing?.catch(() => null);
     this.hearing = null;
-    if (!hearing) return;
+    if (!hearing) return true; // it was refused, which `start` has said
     for (const track of hearing.stream.getTracks()) track.stop();
     await hearing.context.close();
     this.tell({ end: true });
+    return this.heard;
   }
 }

@@ -69,7 +69,8 @@ export async function recognizer(ort, { encoder, decoder, tokenizer }) {
   const [encode, decode] = [await ort.InferenceSession.create(encoder), await ort.InferenceSession.create(decoder)];
   const pieces = [];
   for (const [piece, id] of Object.entries(JSON.parse(new TextDecoder().decode(tokenizer)).model.vocab)) pieces[id] = piece;
-  return async (sound) => {
+  return async (all) => {
+    const sound = spoken(all);
     if (sound.length < 1600) return "";
     const { last_hidden_state: heard } = await encode.run({ input_values: new ort.Tensor("float32", sound, [1, sound.length]) });
     const past = {};
@@ -95,6 +96,23 @@ export async function recognizer(ort, { encoder, decoder, tokenizer }) {
     }
     return textOf(said.map((id) => pieces[id] ?? ""));
   };
+}
+
+/// The part of a sound somebody speaks in, with a little either side: given
+/// seconds of silence as well, the model may make out nothing.
+export function spoken(sound) {
+  const FRAME = 320;
+  const loud = [];
+  for (let at = 0; at + FRAME <= sound.length; at += FRAME) {
+    let sum = 0;
+    for (let i = at; i < at + FRAME; i++) sum += sound[i] * sound[i];
+    loud.push(Math.sqrt(sum / FRAME));
+  }
+  const enough = loud.reduce((most, x) => Math.max(most, x), 0) / 25;
+  const heard = (x) => x > enough;
+  const [first, last] = [loud.findIndex(heard), loud.findLastIndex(heard)];
+  if (first < 0) return sound.subarray(0, 0);
+  return sound.subarray(Math.max(0, first - 10) * FRAME, Math.min(sound.length, (last + 11) * FRAME));
 }
 
 /// The text pieces make: `▁` is a space, and `<0xE2>` a byte of a character.

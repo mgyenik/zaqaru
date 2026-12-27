@@ -41,15 +41,20 @@ function loudness(samples, rate) {
   for (let at = 0; at + step <= samples.length; at += step) out.push(Math.sqrt(samples.slice(at, at + step).reduce((sum, x) => sum + x * x, 0) / step));
   return out;
 }
-/// How alike two are, wherever one begins in the other: 1 is the same.
-function alike(a, b) {
+/// How alike two sounds are, wherever one begins in the other, to a
+/// hundredth of a second: 1 is the same.
+function alike(said, heard) {
+  const a = loudness(said, 48000);
   let best = 0;
-  for (let shift = -20; shift < b.length; shift++) {
-    const pairs = a.map((x, i) => [x, b[i + shift] ?? 0]);
-    const mean = (n) => pairs.reduce((sum, pair) => sum + pair[n], 0) / pairs.length;
-    const [ma, mb] = [mean(0), mean(1)];
-    const [ab, aa, bb] = pairs.reduce(([ab, aa, bb], [x, y]) => [ab + (x - ma) * (y - mb), aa + (x - ma) ** 2, bb + (y - mb) ** 2], [0, 0, 0]);
-    best = Math.max(best, ab / Math.sqrt(aa * bb || 1));
+  for (let late = 0; late < 5; late++) {
+    const b = loudness(heard.slice(late * 160), 16000);
+    for (let shift = -20; shift < b.length; shift++) {
+      const pairs = a.map((x, i) => [x, b[i + shift] ?? 0]);
+      const mean = (n) => pairs.reduce((sum, pair) => sum + pair[n], 0) / pairs.length;
+      const [ma, mb] = [mean(0), mean(1)];
+      const [ab, aa, bb] = pairs.reduce(([ab, aa, bb], [x, y]) => [ab + (x - ma) * (y - mb), aa + (x - ma) ** 2, bb + (y - mb) ** 2], [0, 0, 0]);
+      best = Math.max(best, ab / Math.sqrt(aa * bb || 1));
+    }
   }
   return best;
 }
@@ -105,6 +110,8 @@ try {
   log(`the watch should be listening, ${before} outcomes so far`);
   const talk = (type) => evaluate(`document.querySelector(".watch-talk").dispatchEvent(new KeyboardEvent("${type}", { code: "Space" }))`);
   await talk("keydown");
+  // As its user is told to wait for, while the browser opens a microphone.
+  await until("the microphone", `document.querySelector(".watch-said").textContent.startsWith("talk:")`, 30);
   await new Promise((resolve) => setTimeout(resolve, 1500));
   let mid = null;
   if (id) {
@@ -131,9 +138,9 @@ try {
   const file = await readFile(speech);
   const data = file.indexOf("data") + 8;
   const said = Array.from(new Int16Array(file.buffer.slice(file.byteOffset + data, file.byteOffset + data + (file.length - data & ~1))));
-  const likeness = alike(loudness(said, 48000), loudness(heard, 16000));
+  const likeness = alike(said, heard);
   log(`it is ${(100 * likeness).toFixed(0)}% like what was said`);
-  assert.ok(likeness > 0.85, "what the phone heard is not what was said");
+  assert.ok(likeness > 0.95, "what the phone heard is not what was said");
   if (mid) {
     await debug("read", id, "board/digest/memory", "--at", "3s");
     const past = async () => debug("read", id, "board/digest/memory", "--at", mid.at);

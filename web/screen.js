@@ -279,9 +279,10 @@ export class ScreenView {
       button.classList.toggle("held", down);
       try {
         if (!down) {
-          await this.talk.stop();
-          return this.say("", "ok");
+          if (await this.talk.stop()) return this.say("", "ok");
+          return this.say("nothing was heard: hold it until it says to talk", "failed");
         }
+        this.say("opening the microphone…", "busy");
         await this.talk.start();
         if (held) this.say("talk: the watch hears you, when it listens", "busy");
       } catch (error) {
