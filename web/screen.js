@@ -82,9 +82,11 @@ export class ScreenView {
   /// whether the page is following the live run, whose frames are sent.
   /// `ask(x, y)`, if given, is asked where a pixel came from: an
   /// Alt-click on the screen. `install(file)` puts an app on a watch, and
-  /// resolves to what came of it.
-  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null }) {
+  /// resolves to what came of it. `worn()` is called once the board turns
+  /// out to be a watch.
+  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null, worn = () => {} }) {
     this.install = install;
+    this.worn = worn;
     this.zone = zone;
     this.read = read;
     this.ask = ask;
@@ -218,14 +220,19 @@ export class ScreenView {
     }
     const heading = this.canvas.closest(".panel")?.querySelector("h2");
     if (heading) heading.innerHTML = `<span class="path">screen</span> — the watch's; click it and use the arrow keys, or touch it`;
+    this.worn();
+  }
+
+  /// Says something of an app beside the watch: `state` is `busy`, `ok` or
+  /// `failed`.
+  say(text, state) {
+    this.said.textContent = text;
+    this.said.dataset.state = state;
   }
 
   /// Puts an app on the watch, saying beside it how that goes.
   async installApp(file) {
-    const say = (text, state) => {
-      this.said.textContent = text;
-      this.said.dataset.state = state;
-    };
+    const say = (text, state) => this.say(text, state);
     say(`installing ${file.name}…`, "busy");
     try {
       const { ok, text } = await this.install(file);

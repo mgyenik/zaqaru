@@ -1,11 +1,14 @@
 # Keep command implementations in scripts/; pass arguments without shell interpolation.
 set positional-arguments
 
+# Where the command was typed, for a path given to it.
+export ZAQARU_FROM := invocation_directory()
+
 # List available commands.
 default:
     @just --list
 
-# Serve every demo; on a change, rebuild what it affects and reload the page. `just dev pebble` builds only that one.
+# Serve every demo; on a change, rebuild what it affects and reload the page. `just dev pebble` builds only that one; `just dev round2 PATH` also puts your Pebble app on the watch each time you save it.
 dev *args:
     sh scripts/dev.sh watch "$@"
 

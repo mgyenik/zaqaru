@@ -1041,7 +1041,7 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file) });
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), worn: takeLiveApp });
   // An app dropped on a watch is installed on it; any other file goes where
   // one dropped on the terminal does.
   element.ondragover = (event) => {
@@ -1059,6 +1059,43 @@ function makeScreenPanel() {
     }
   };
 }
+
+/// The app under development, if the page is served with one (`just dev round2
+/// PATH`): the server says what has become of it (see web/serve.py), and each
+/// build of it goes on the watch, here, without a reload. A demo that is not
+/// the one shown leaves it until it is.
+/// (Read off its frame: the message that says so can come before this page.)
+const visible = () => !embedded || window.frameElement?.classList.contains("shown");
+let liveAppOn = 0; // the build last put on the watch, by its number
+let liveAppBusy = false;
+const liveApp = () => {
+  try {
+    return window.top.zaqaruApp;
+  } catch {
+    return undefined; // the page is in one from somewhere else
+  }
+};
+async function takeLiveApp() {
+  const app = liveApp();
+  if (!app || !visible() || !screenView?.watch || liveAppBusy) return;
+  if (app.state === "building") return screenView.say(`building ${app.name}…`, "busy");
+  if (app.state === "failed") return screenView.say(`${app.name} did not build:\n${app.text}`, "failed");
+  if (app.built === liveAppOn) return;
+  liveAppBusy = true;
+  try {
+    const response = await fetch(`/__dev/app.pbw?${app.built}`);
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    liveAppOn = app.built;
+    await screenView.installApp(new File([await response.arrayBuffer()], `${app.name}.pbw`));
+  } catch (error) {
+    screenView.say(`${app.name} could not be fetched: ${error.message}`, "failed");
+  } finally {
+    liveAppBusy = false;
+  }
+  // What has become of it meanwhile.
+  if (liveApp() !== app) takeLiveApp();
+}
+window.addEventListener("zaqaru-app", takeLiveApp);
 
 /// Where a pixel of the board's screen came from: the byte the display
 /// scans out for it, its story told in the memory panel.
@@ -2574,6 +2611,7 @@ window.addEventListener("message", (event) => {
     resumeOnShow = false;
     if (!playing && finished === null) $("play").click();
   }
+  if (event.data.visible) takeLiveApp();
 });
 // `&bridge=PORT` offers this page's session to the debug server on that port
 // of this computer, where `just debug` reads and drives it as one of its own.

@@ -21,6 +21,7 @@ case "$stage" in
     node --test web/*.test.mjs
     python3 web/test-demo-build.py
     python3 web/test-serve.py
+    python3 web/test-live-app.py
     ;;
   headless) exec node web/test-headless.mjs "$@" ;;
   browser) exec node web/test-switch.mjs "$@" ;;

@@ -25,7 +25,10 @@ class LauncherTest(unittest.TestCase):
             occupied.bind(('127.0.0.1', 0))
             occupied.listen()
             port = occupied.getsockname()[1]
+            # A shell starts what it runs in the background with Ctrl-C ignored,
+            # which is inherited: this test may be run so, and sends one.
             process = subprocess.Popen([sys.executable, '-u', str(web / 'serve.py'), str(port)],
+                                       preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             output = queue.Queue()
             def collect():

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Local development commands, also exposed by the root justfile.
 set -eu
+# Where the command was typed, for a path given to it.
+export ZAQARU_FROM="${ZAQARU_FROM:-$PWD}"
 cd "$(dirname "$0")/.."
 
 usage() {

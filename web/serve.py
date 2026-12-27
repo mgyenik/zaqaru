@@ -29,19 +29,28 @@ RELOAD_SCRIPT = b"""if (window === window.top) {
     clearTimeout(timer);
     timer = setTimeout(() => location.reload(), ready ? 0 : 2000);
   };
+  // An app under development (`just dev round2 PATH`): what has become of it,
+  // for this page and the demos' pages in it. They have no connection of
+  // their own, as a browser allows a server only six.
+  source.addEventListener("app", ({data}) => {
+    window.zaqaruApp = JSON.parse(data);
+    for (const page of [window, ...Array.from(window.frames)]) page.dispatchEvent(new Event("zaqaru-app"));
+  });
 }
 """
 RELOAD_TAG = b'<script src="/__dev/reload.js"></script>'
 
 
 DEMO_NAMES = ("all", "django", "jupyter", "hubris", "doom", "pebble", "round2")
+WATCHES = ("pebble", "round2")
 
 
 def main():
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Serve the cached demo; build it when missing or stale.")
-    parser.add_argument("what", nargs="*", metavar="port | demo",
-                        help="the port to serve on (8000), and a demo to build alone, as --demo names one: `pebble`, `8001 pebble`")
+    parser.add_argument("what", nargs="*", metavar="port | demo | app",
+                        help="the port to serve on (8000), and a demo to build alone, as --demo names one: `pebble`, `8001 pebble`; "
+                             "with --dev, also a Pebble app to put on the watch whenever it is built: its project's directory, or a .pbw")
     parser.add_argument("--rebuild", action="store_true", help="rebuild even when the demo is cached")
     parser.add_argument("--demo", choices=DEMO_NAMES, default="all",
                         help="build and check only this demo; the others are served as they were last built, however stale")
@@ -51,13 +60,30 @@ def main():
                         help="serve on the port recorded here, and record the one served on")
     args = parser.parse_args()
     args.port = 8000
+    app = None
+    # Paths are from where the command was typed: scripts/dev.sh leaves it.
+    typed_in = Path(os.environ.get("ZAQARU_FROM") or ".")
     for word in args.what:
         if word.isdigit():
             args.port = int(word)
         elif word in DEMO_NAMES:
             args.demo = word
+        elif (typed_in / word).exists():
+            app = (typed_in / word).resolve()
         else:
-            parser.error(f"`{word}` is neither a port nor a demo ({', '.join(DEMO_NAMES)})")
+            parser.error(f"`{word}` is neither a port, nor a demo ({', '.join(DEMO_NAMES)}), nor an app's path")
+    live_app = None
+    if app:
+        import live_app as live_apps  # beside this file
+        if not args.dev:
+            parser.error("an app is watched by `just dev`, not `just serve`: install it from the page")
+        if not live_apps.is_project(app) and app.suffix != ".pbw":
+            parser.error(f"`{app}` is neither a Pebble app's project, with its package.json, nor a .pbw")
+        if args.demo == "all":
+            args.demo = "round2"
+        if args.demo not in WATCHES:
+            parser.error(f"{args.demo} is not a watch: an app goes on {' or '.join(WATCHES)}")
+        live_app = live_apps.LiveApp(app)
     # A restart (scripts/dev.sh watch) stops the server with SIGTERM; the
     # build it started must stop with it.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -102,6 +128,8 @@ def main():
                 return self.dev_events()
             if args.dev and self.path == "/__dev/reload.js":
                 return self.send_bytes(RELOAD_SCRIPT, "text/javascript")
+            if live_app and urllib.parse.urlsplit(self.path).path == "/__dev/app.pbw":
+                return self.send_bytes(live_app.pbw, "application/octet-stream")
             if ready.is_set():
                 if args.dev and self.dev_page():
                     return
@@ -172,8 +200,15 @@ def main():
                         self.wfile.flush()
                     self.wfile.write(state())
                     self.wfile.flush()
+                told = None
                 while True:
-                    time.sleep(15)
+                    if live_app is None:
+                        time.sleep(15)
+                    elif news := live_app.wait(told, 15):
+                        told = news["number"]
+                        self.wfile.write(f"event: app\ndata: {json.dumps(news)}\n\n".encode())
+                        self.wfile.flush()
+                        continue
                     self.wfile.write(b": alive\n\n")
                     self.wfile.flush()
             except OSError:
@@ -220,6 +255,9 @@ def main():
             print(f"Demo build failed (exit {status}); stopping server.", file=sys.stderr)
             return 1
         ready.set()
+        if live_app:
+            print(f"\nWatching {live_app.path}: each build of it goes on the watch in the open page.", flush=True)
+            live_app.start()
         if args.demo == "all":
             print(f"\nDemos ready: {url}\nSwitch between Django, Jupyter, Hubris, Doom, the Pebble emulator board and the Pebble Round 2 with the page's demo picker.", flush=True)
         else:
@@ -228,6 +266,8 @@ def main():
     except KeyboardInterrupt:
         return 0
     finally:
+        if live_app:
+            live_app.stop()
         if build is not None and build.poll() is None:
             os.killpg(build.pid, signal.SIGTERM)
             build.wait()

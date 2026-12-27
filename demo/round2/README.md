@@ -30,6 +30,18 @@ a real watch is not told:
 - `alarm` and `pbl` are not here: they type at the firmware's console, and
   what ships has none. The watch's own Alarms app sets an alarm.
 
+## Developing an app
+
+```sh
+just dev round2 ~/my-watchface      # its project, or a .pbw something else builds
+```
+
+Each time the app's source is saved it is built, with the Pebble SDK's own
+`pebble build`, and put on the watch in the open page, which is not reloaded.
+What a build that fails says is shown below the watch, and the last one that
+worked stays on it. `just dev pebble PATH` is the same on the emulator board.
+`web/live_app.py` does the watching.
+
 ## What is emulated
 
 `crates/armv6m/src/sf32/` is the chip and `parts.rs` in it the board:
