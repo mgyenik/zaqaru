@@ -470,7 +470,7 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
             if args.len() > 2 || name.len() > 63 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)) {
                 return Err(format!("zone: `{}` is not a time zone's name, as `America/New_York` is", args[1..].join(" ")));
             }
-            phone(&format!("phone zone {minutes} {name}"))
+            phone(&format!("phone zone {minutes} {name}"), "the time")
         }
         "light" | "motion" => {
             tell(&format!("{verb} {}", args.join(" ")))?;
@@ -512,10 +512,10 @@ fn round_2_command(verb: &str, args: &[String]) -> Result<String, String> {
             Err("the phone does not find the watch, which takes a new one only with its Settings, Bluetooth, open".into())
         }
         ("phone", _) => Err(PHONE.into()),
-        ("hours", [hours]) if hours == "12" || hours == "24" => phone(&format!("phone hours {hours}")),
+        ("hours", [hours]) if hours == "12" || hours == "24" => phone(&format!("phone hours {hours}"), "clock"),
         ("hours", _) => Err("hours 12|24: the clock's style".into()),
-        ("notify", []) => phone("phone notify Ada: The kettle is on"),
-        ("notify", words) => phone(&format!("phone notify {}", words.join(" ").replace(['\n', '\r'], " "))),
+        ("notify", []) => phone("phone notify Ada: The kettle is on", "notification"),
+        ("notify", words) => phone(&format!("phone notify {}", words.join(" ").replace(['\n', '\r'], " ")), "notification"),
         ("alarm" | "pbl", _) => Err(format!("{verb}: a Round 2's shipped firmware has no console to type at{}", if verb == "alarm" { "; its Alarms app sets one" } else { "" })),
         _ => watch_command(verb, args),
     }
@@ -605,16 +605,18 @@ fn phone_outcomes(status: &str) -> Vec<(u64, &str)> {
 }
 
 /// Asks something of the watch's phone — a line for the board — and
-/// answers what came of it. The phone waits for the firmware to be up, and
-/// an app is a few hundred frames, each acknowledged: so for two minutes.
-fn phone(line: &str) -> Result<String, String> {
+/// answers what came of it: the first outcome since that is `about` it, as
+/// the phone may have been asked something else before. The phone waits for
+/// the firmware to be up, and an app is a few hundred frames, each
+/// acknowledged: so for two minutes.
+fn phone(line: &str, about: &str) -> Result<String, String> {
     let last = |status: &str| phone_outcomes(status).last().map_or(0, |&(number, _)| number);
     let before = last(&console_now()?);
     tell(line)?;
     for _ in 0..1200 {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let status = console_now()?;
-        if let Some(&(_, outcome)) = phone_outcomes(&status).iter().find(|&&(number, _)| number > before) {
+        if let Some(&(_, outcome)) = phone_outcomes(&status).iter().find(|&&(number, outcome)| number > before && outcome.contains(about)) {
             return if outcome.starts_with("could not") { Err(format!("the phone {outcome}")) } else { Ok(format!("the phone {outcome}")) };
         }
     }
@@ -665,7 +667,7 @@ fn install(name: &str) -> Result<String, String> {
     // Read here first, for what is wrong with it said plainly.
     let pbw = std::fs::read(&path).map_err(|e| format!("install: {path}: {e}"))?;
     armv6m::phone::App::from_pbw(&pbw, &armv6m::phone::ROUND_2_PLATFORMS).map_err(|why| format!("install: {name}: {why}"))?;
-    phone(&format!("phone install {path}"))
+    phone(&format!("phone install {path}"), "install")
 }
 
 impl FrontDoor {
