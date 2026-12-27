@@ -32,6 +32,7 @@
 //! | `0x5000_0000..0x500D_0000`  | HCPU's peripherals                      |
 
 pub mod bt;
+pub mod link;
 pub mod crypto;
 pub mod i2c;
 pub mod mpi;
@@ -892,7 +893,7 @@ impl Sf32 {
         self.mpi[1].keep(&old.mpi[1]);
         self.board = old.board;
         self.board.reset();
-        self.bt.keep(old.bt);
+        self.bt.keep(old.bt, now);
         for lptim in &mut self.lptim {
             lptim.since = None;
         }
@@ -1076,6 +1077,13 @@ impl Sf32 {
         self.board.set_world(world, now);
         self.pins_changed(now);
         self.reschedule(now);
+    }
+
+    /// Asks something of the phone in the watch's reach.
+    pub fn ask_phone<R>(&mut self, now: u64, ask: impl FnOnce(&mut crate::ble::Central) -> R) -> R {
+        let answer = ask(self.bt.phone_mut());
+        self.reschedule(now);
+        answer
     }
 
     pub fn world(&self) -> &World {
@@ -1835,13 +1843,14 @@ impl Sf32 {
             self.latch(mem);
         }
         self.crypto.run(mem);
+        let radio = self.bt.due();
         if self.bt.run(mem, now) {
             // A bell's sender is who enables it: LCPU, for one to the host.
             self.set_reg(Unit::Mailbox2, 0, self.reg(Unit::Mailbox2, 0) | 1);
             self.bells |= 1;
             moved = true;
         }
-        if moved || self.bt.due() != self.due {
+        if moved || self.bt.due() != radio {
             self.reschedule(now);
         }
     }

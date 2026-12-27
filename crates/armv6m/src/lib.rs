@@ -39,6 +39,7 @@
 //! is a pure function of its tape. `wfi` does not spin; it jumps the clock
 //! to the next event, which is also what makes an idle system cheap to run.
 
+pub mod ble;
 pub mod bus;
 pub mod clock;
 pub mod cmsis_dap;
@@ -384,7 +385,13 @@ impl Machine {
         // Zipped, as a flash that is mostly erased is best kept.
         if image.starts_with(b"PK\x03\x04") {
             let flash = zip::entry(image, "flash.bin").ok_or("the zip has no flash.bin in it")?;
-            return Machine::new(part, &flash);
+            let mut machine = Machine::new(part, &flash)?;
+            // The phone the watch in it was paired with.
+            if let Some(bond) = zip::entry(image, "phone.bond") {
+                let bond = String::from_utf8_lossy(&bond).parse()?;
+                machine.ask_phone(|phone, _| phone.bond = Some(bond));
+            }
+            return Ok(machine);
         }
         Machine::new(part, image)
     }
@@ -1116,6 +1123,22 @@ impl Machine {
         self.sync_systick();
         self.sample_interrupts();
         true
+    }
+
+    /// The phone a Round 2 has in its radio's reach.
+    pub fn phone(&self) -> Option<&ble::Central> {
+        self.round_2().map(|soc| soc.bt.phone())
+    }
+
+    /// Asks something of that phone, told what time it is on the machine.
+    pub fn ask_phone<R>(&mut self, ask: impl FnOnce(&mut ble::Central, u64) -> R) -> Option<R> {
+        self.sync_systick();
+        let now = self.time;
+        let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc else { return None };
+        let answer = soc.ask_phone(now, |phone| ask(phone, now));
+        self.sync_systick();
+        self.sample_interrupts();
+        Some(answer)
     }
 
     /// Flicks the wrist a Round 2 is on. False if the board is not one.

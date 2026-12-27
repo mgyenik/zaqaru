@@ -261,6 +261,10 @@ enum Job {
     /// `at`, and the zone — minutes east of UTC, and its name.
     Time { utc: u64, at: u64, offset: i16, zone: String },
     Install(App),
+    /// Show a notification: who it is from, and what it says.
+    Notify { title: String, body: String },
+    /// A setting of the watch's, by its key.
+    Setting { key: &'static str, value: Vec<u8>, told: String },
 }
 
 /// How far an install has got: what the watch is being waited on for.
@@ -304,6 +308,11 @@ enum Hearing {
 /// The phone: see the module.
 #[derive(Clone, Debug, Default)]
 pub struct Phone {
+    /// It reaches the watch by radio ([`crate::ble`]), not its console: the
+    /// session is that link's, and what is for the watch goes to
+    /// `stream_out` rather than in frames.
+    by_air: bool,
+    pub stream_out: VecDeque<u8>,
     hearing: Hearing,
     /// The end of the console's text, to know the shell's prompt by.
     tail: Vec<u8>,
@@ -326,6 +335,10 @@ pub struct Phone {
     jobs: VecDeque<Job>,
     waiting: Option<(Waiting, u64)>,
     app_id: u32,
+    /// How many notifications there have been, which number them, and the
+    /// time as it was last told: seconds since 1970, and when.
+    notified: u16,
+    clock: Option<(u64, u64)>,
     token: u16,
     /// What has come of what was asked, oldest first, and how many of
     /// those there have ever been.
@@ -345,6 +358,11 @@ pub struct Phone {
 const OUTCOMES_KEPT: usize = 16;
 
 impl Phone {
+    /// One that reaches the watch by radio.
+    pub fn by_air() -> Phone {
+        Phone { by_air: true, ..Phone::default() }
+    }
+
     /// A byte of the watch's console. What of it is text — not part of a
     /// frame — is pushed to `text`.
     pub fn hear(&mut self, byte: u8, now: u64, text: &mut Vec<u8>) {
@@ -425,6 +443,24 @@ impl Phone {
         self.out.drain(..).collect()
     }
 
+    /// The link has a session with the watch.
+    pub fn opened(&mut self, now: u64) {
+        self.session = Session::Open;
+        self.stream.clear();
+        self.stream_out.clear();
+        self.introduce();
+        self.work(now);
+    }
+
+    /// The link's session is over. What was asked for and not begun waits
+    /// for the next.
+    pub fn closed(&mut self, why: &str, now: u64) {
+        self.stream_out.clear();
+        if self.session == Session::Open {
+            self.lost(now, why);
+        }
+    }
+
     /// Whether a session with the watch is open.
     pub fn connected(&self) -> bool {
         self.session == Session::Open
@@ -439,6 +475,7 @@ impl Phone {
     /// instant `now`; in the zone `offset` minutes east of UTC, called
     /// `zone` — `America/New_York`.
     pub fn set_time(&mut self, utc: u64, offset: i16, zone: &str, now: u64) {
+        self.clock = Some((utc, now));
         self.jobs.push_back(Job::Time { utc, at: now, offset, zone: zone.chars().take(63).collect() });
         self.work(now);
     }
@@ -446,6 +483,20 @@ impl Phone {
     /// Installs an app, and has the watch start it.
     pub fn install(&mut self, app: App, now: u64) {
         self.jobs.push_back(Job::Install(app));
+        self.work(now);
+    }
+
+    /// Passes a notification on, as it does those its own apps show.
+    pub fn notify(&mut self, title: &str, body: &str, now: u64) {
+        let short = |text: &str, most: usize| text.chars().take(most).collect();
+        self.jobs.push_back(Job::Notify { title: short(title, 60), body: short(body, 400) });
+        self.work(now);
+    }
+
+    /// Has the watch tell the time by 24 hours, or by 12.
+    pub fn set_hours(&mut self, by_24: bool, now: u64) {
+        let told = format!("set a {}-hour clock", if by_24 { 24 } else { 12 });
+        self.jobs.push_back(Job::Setting { key: "clock24h", value: vec![u8::from(by_24)], told });
         self.work(now);
     }
 
@@ -486,7 +537,7 @@ impl Phone {
         self.queue.clear();
         self.stream.clear();
         self.session = Session::Closed;
-        if self.waiting.take().is_some() || matches!(self.jobs.front(), Some(Job::Install(_))) {
+        if self.waiting.take().is_some() || !self.by_air && matches!(self.jobs.front(), Some(Job::Install(_))) {
             self.fail(why);
         }
         self.work(now);
@@ -498,11 +549,13 @@ impl Phone {
         match self.jobs.pop_front() {
             Some(Job::Install(app)) => self.outcome(format!("could not install {}: {why}", app.name)),
             Some(Job::Time { .. }) => self.outcome(format!("could not set the time: {why}")),
+            Some(Job::Notify { title, .. }) => self.outcome(format!("could not pass on the notification from {title}: {why}")),
+            Some(Job::Setting { key, .. }) => self.outcome(format!("could not change the setting {key}: {why}")),
             None => {}
         }
     }
 
-    fn outcome(&mut self, what: String) {
+    pub(crate) fn outcome(&mut self, what: String) {
         self.outcomes.push(what);
         self.outcomes_ever += 1;
         if self.outcomes.len() > OUTCOMES_KEPT {
@@ -542,25 +595,32 @@ impl Phone {
                     self.lost(now, "the watch ended the session");
                 }
             }
-            Some((&OP_DATA, data)) => {
-                self.stream.extend(data);
-                while self.stream.len() >= 4 {
-                    let length = usize::from(u16::from_be_bytes([self.stream[0], self.stream[1]]));
-                    if self.stream.len() < 4 + length {
-                        break;
-                    }
-                    let endpoint = u16::from_be_bytes([self.stream[2], self.stream[3]]);
-                    let body: Vec<u8> = self.stream.drain(..4 + length).skip(4).collect();
-                    self.received(endpoint, &body, now);
-                }
-            }
+            Some((&OP_DATA, data)) => return self.take(data, now),
             _ => {}
+        }
+        self.work(now);
+    }
+
+    /// More of the session's stream, from the watch.
+    pub fn take(&mut self, data: &[u8], now: u64) {
+        self.stream.extend(data);
+        while self.stream.len() >= 4 {
+            let length = usize::from(u16::from_be_bytes([self.stream[0], self.stream[1]]));
+            if self.stream.len() < 4 + length {
+                break;
+            }
+            let endpoint = u16::from_be_bytes([self.stream[2], self.stream[3]]);
+            let body: Vec<u8> = self.stream.drain(..4 + length).skip(4).collect();
+            self.received(endpoint, &body, now);
         }
         self.work(now);
     }
 
     /// A message for the watch, in as many frames as it takes.
     fn send(&mut self, endpoint: u16, payload: &[u8]) {
+        if self.by_air {
+            return self.stream_out.extend(message(endpoint, payload));
+        }
         for chunk in message(endpoint, payload).chunks(FRAME_MTU - 1) {
             let mut data = vec![OP_DATA];
             data.extend(chunk);
@@ -595,7 +655,16 @@ impl Phone {
                 if matches!(self.waiting, Some((Waiting::Database { token: waited }, _)) if waited == token) {
                     self.waiting = None;
                     if *status != 1 {
-                        return self.fail(&format!("the watch's app database refused it ({status})"));
+                        return self.fail(&format!("the watch's database refused it ({status})"));
+                    }
+                    let done = match self.jobs.front() {
+                        Some(Job::Notify { title, .. }) => format!("passed on the notification from {title}"),
+                        Some(Job::Setting { told, .. }) => told.clone(),
+                        _ => String::new(),
+                    };
+                    if !done.is_empty() {
+                        self.jobs.pop_front();
+                        return self.outcome(done);
                     }
                     let Some(Job::Install(app)) = self.jobs.front() else { return };
                     // The app, started: which has the watch ask for it.
@@ -695,7 +764,7 @@ impl Phone {
     /// Does what can be done now: opens the session if there is something
     /// to do in it, starts the next job, and sends the next frame.
     fn work(&mut self, now: u64) {
-        if self.ready && !self.jobs.is_empty() {
+        if self.ready && !self.by_air && !self.jobs.is_empty() {
             match self.session {
                 Session::Closed => self.open(now),
                 Session::Opening(since) if now >= since + RESEND => self.open(now),
@@ -717,18 +786,15 @@ impl Phone {
                     self.outcome(format!("set the time, in {zone} (UTC{sign}{}:{:02})", minutes / 60, minutes % 60));
                 }
                 // Not under way yet: its entry in the app database first.
-                Some(Job::Install(app)) => {
-                    self.token = self.token.wrapping_add(1).max(1);
-                    let mut insert = vec![0x01];
-                    insert.extend(self.token.to_le_bytes());
-                    insert.push(2); // the app database
-                    insert.push(16);
-                    insert.extend(app.uuid);
-                    insert.extend((app.metadata.len() as u16).to_le_bytes());
-                    insert.extend(&app.metadata);
-                    self.send(endpoint::BLOB_DB, &insert);
-                    self.waiting = Some((Waiting::Database { token: self.token }, now));
+                Some(Job::Install(app)) => self.insert(DATABASE_APPS, &app.uuid, &app.metadata, now),
+                Some(Job::Notify { title, body }) => {
+                    self.notified += 1;
+                    let mut id = *b"zaqaru's note \0\0";
+                    id[14..].copy_from_slice(&self.notified.to_be_bytes());
+                    let seconds = self.clock.map_or(0, |(utc, at)| utc + now.saturating_sub(at) / PS);
+                    self.insert(DATABASE_NOTIFICATIONS, &id, &notification(&id, seconds as u32, &title, &body), now);
                 }
+                Some(Job::Setting { key, value, .. }) => self.insert(DATABASE_SETTINGS, key.as_bytes(), &value, now),
                 _ => {}
             }
         }
@@ -741,6 +807,19 @@ impl Phone {
                 self.unacknowledged = Some((self.seq, bytes, now, now));
             }
         }
+    }
+
+    /// Puts something in one of the watch's databases.
+    fn insert(&mut self, database: u8, key: &[u8], value: &[u8], now: u64) {
+        self.token = self.token.wrapping_add(1).max(1);
+        let mut insert = vec![0x01];
+        insert.extend(self.token.to_le_bytes());
+        insert.extend([database, key.len() as u8]);
+        insert.extend(key);
+        insert.extend((value.len() as u16).to_le_bytes());
+        insert.extend(value);
+        self.send(endpoint::BLOB_DB, &insert);
+        self.waiting = Some((Waiting::Database { token: self.token }, now));
     }
 
     fn open(&mut self, now: u64) {
@@ -766,6 +845,12 @@ impl Phone {
             out += &format!("; {} frames sent, {} again", self.frames_sent, self.frames_resent);
         }
         out.push('\n');
+        out + &self.status_of_work()
+    }
+
+    /// What is under way, and what came of what was asked.
+    pub fn status_of_work(&self) -> String {
+        let mut out = String::new();
         if let Some(Job::Install(app)) = self.jobs.front() {
             let progress = match &self.waiting {
                 Some((Waiting::Transfer { part, sent, .. }, _)) => {
@@ -785,6 +870,30 @@ impl Phone {
         }
         out
     }
+}
+
+/// The watch's databases, of those the phone writes.
+const DATABASE_APPS: u8 = 2;
+const DATABASE_NOTIFICATIONS: u8 = 4;
+const DATABASE_SETTINGS: u8 = 12;
+
+/// A notification, as the watch keeps one: an item of its timeline, whose
+/// attributes are its title and its body.
+fn notification(id: &[u8; 16], seconds: u32, title: &str, body: &str) -> Vec<u8> {
+    let attributes: Vec<(u8, &str)> = [(1, title), (3, body)].into_iter().filter(|(_, text)| !text.is_empty()).collect();
+    let payload: Vec<u8> = attributes
+        .iter()
+        .flat_map(|(id, text)| [&[*id][..], &(text.len() as u16).to_le_bytes(), text.as_bytes()].concat())
+        .collect();
+    let mut out = id.to_vec();
+    out.extend([0; 16]); // no parent
+    out.extend(seconds.to_le_bytes());
+    out.extend([0, 0]); // it does not last
+    out.extend([1, 0, 0, 4]); // a notification, no flags, nothing done with it yet, laid out as one
+    out.extend((payload.len() as u16).to_le_bytes());
+    out.extend([attributes.len() as u8, 0]);
+    out.extend(payload);
+    out
 }
 
 /// How much of a part a transfer's message carries.

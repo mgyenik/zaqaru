@@ -122,6 +122,8 @@ fn main() -> ExitCode {
     let mut frames_dir = None;
     let mut save_flash: Option<String> = None;
     let mut every: u64 = 35;
+    let mut pair: Option<u64> = None;
+    let mut save_bond: Option<String> = None;
     let mut peeks: Vec<(u32, usize)> = Vec::new();
     let mut extflash = None;
     // 2026-12-25 10:10:00 UTC, a time a watch face is worth looking at.
@@ -234,6 +236,16 @@ fn main() -> ExitCode {
                 Some(zone) => zones.push(zone),
                 None => return usage(),
             },
+            // Its phone, for a Round 2: when it is asked to pair, and where
+            // the bond it is left with is kept.
+            "--pair" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(at) => pair = Some(at),
+                None => return usage(),
+            },
+            "--save-bond" => match args.next() {
+                Some(path) => save_bond = Some(path),
+                None => return usage(),
+            },
             "--every" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(n) if n > 0 => every = n,
                 _ => return usage(),
@@ -290,6 +302,7 @@ fn main() -> ExitCode {
     let mut shown_frames = 0;
     let mut phone = armv6m::phone::Phone::default();
     let mut phone_said = 0;
+    let mut phone_status = String::new();
     installs.sort();
     zones.sort();
     let (mut installs, mut zones) = (installs.into_iter().peekable(), zones.into_iter().peekable());
@@ -350,15 +363,27 @@ fn main() -> ExitCode {
         shown = machine.events.len();
         while let Some((_, path)) = installs.next_if(|(at, _)| machine.time >= *at * PS_PER_MS) {
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|pbw| armv6m::phone::App::from_pbw(&pbw, &armv6m::phone::ROUND_2_PLATFORMS)) {
+                Ok(app) if machine.phone().is_some() => {
+                    machine.ask_phone(|phone, now| phone.phone.install(app, now));
+                }
                 Ok(app) => phone.install(app, machine.time),
                 Err(e) => println!("{:>10.3} ms  phone: {path}: {e}", ms_at(machine.time)),
             }
         }
         while let Some((_, minutes, name)) = zones.next_if(|(at, ..)| machine.time >= *at * PS_PER_MS) {
             let utc = machine.wall_clock().unwrap_or(wall_clock);
-            phone.set_time(utc, minutes, &name, machine.time);
+            if machine.ask_phone(|phone, now| phone.phone.set_time(utc, minutes, &name, now)).is_none() {
+                phone.set_time(utc, minutes, &name, machine.time);
+            }
         }
-        if watch {
+        if pair.take_if(|at| machine.time >= *at * PS_PER_MS).is_some() {
+            machine.ask_phone(|phone, _| phone.pair());
+        }
+        if let Some(status) = machine.phone().map(|phone| phone.status()).filter(|status| *status != phone_status) {
+            println!("{:>10.3} ms  {}", ms_at(machine.time), status.trim_end().replace('\n', "\n               "));
+            phone_status = status;
+        }
+        if watch && machine.phone().is_none() {
             phone.tick(machine.time);
             for byte in phone.say() {
                 machine.receive(console_uart, byte);
@@ -468,6 +493,16 @@ fn main() -> ExitCode {
         println!("0x{address:08x}: {}", hex.join(" "));
     }
     // Its erased end left off, as an image of it is.
+    if let Some(path) = &save_bond {
+        let Some(bond) = machine.phone().and_then(|phone| phone.bond.clone()) else {
+            eprintln!("zaqaru-m0: the phone has no bond with the watch to save");
+            return ExitCode::FAILURE;
+        };
+        if let Err(e) = std::fs::write(path, format!("{bond}\n")) {
+            eprintln!("zaqaru-m0: {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     if let Some(path) = &save_flash {
         let flash = &machine.bus.flash;
         let end = flash.iter().rposition(|&byte| byte != 0xFF).map_or(0, |at| at + 1);
