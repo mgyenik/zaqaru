@@ -35,10 +35,10 @@ export async function serve() {
 /// A page of a new Chrome, at `url`: `send` asks the browser something,
 /// `evaluate` has the page work an expression out, and `until` waits for one
 /// to hold.
-export async function browse(url) {
+export async function browse(url, flags = []) {
   const profile = await mkdtemp(join(tmpdir(), "zaqaru-chrome-"));
   const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+    ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags, "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"] });
   let socket;
   const close = async () => {

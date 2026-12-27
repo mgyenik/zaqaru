@@ -1226,6 +1226,22 @@ impl Machine {
         Some(answer)
     }
 
+    /// How many samples of sound a Round 2's microphone would take now, at
+    /// 16,000 a second: none unless it is on.
+    pub fn listening(&self) -> usize {
+        match &self.bus.soc {
+            crate::bus::Soc::Sf32(soc) => soc.listening(),
+            _ => 0,
+        }
+    }
+
+    /// Gives it them, 16 bits each, the low byte first.
+    pub fn hear(&mut self, samples: &[u8]) {
+        if let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc {
+            soc.hear(samples.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])));
+        }
+    }
+
     /// Makes the sound of someone speaking near a Round 2, for so long: at
     /// once, or as soon as its microphone is on. False if the board is not
     /// one.

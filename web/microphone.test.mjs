@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { Microphone } from "./microphone.js";
+import { decodeFrames } from "./speex/speex.js";
+
+const path = (...segments) => segments.map((segment) => new TextEncoder().encode(segment));
+const ask = (microphone, most) => microphone.read(path("services", "microphone", "pending", String(most)));
+
+test("sound is given once some is in hand, in order, and all of it", () => {
+  const microphone = new Microphone();
+  assert.equal(ask(microphone, 6400), null);
+  microphone.begin();
+  microphone.hear(Int16Array.from({ length: 1500 }, (_, n) => n));
+  assert.equal(ask(microphone, 6400), null, "too little yet: a gap would be silence");
+  microphone.hear(Int16Array.from({ length: 500 }, (_, n) => 1500 + n));
+  const heard = [];
+  for (let some; (some = ask(microphone, 1400)); ) heard.push(...new Int16Array(some.buffer));
+  assert.deepEqual(heard, Array.from({ length: 2000 }, (_, n) => n));
+  microphone.hear(new Int16Array(10));
+  assert.equal(ask(microphone, 6400), null);
+  microphone.end();
+  assert.equal(ask(microphone, 6400).length, 20, "the last is given, however little");
+  microphone.hear(new Int16Array(5000));
+  microphone.begin();
+  assert.equal(ask(microphone, 6400), null, "what was left is not heard with what is said next");
+});
+
+test("a watch that never listens does not fill the page's memory", () => {
+  const microphone = new Microphone();
+  for (let n = 0; n < 100; n++) microphone.hear(new Int16Array(16000));
+  assert.ok(microphone.length <= 60 * 16000);
+});
+
+test("the decoder takes a session's frames, and says what is not Speex", async () => {
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(await readFile(new URL("./speex/speex.wasm", import.meta.url))));
+  // A watch's silence.
+  const silence = Buffer.from("GR6dZgAAOc5wABznOAAOc5wABznOk7YAAAc=", "base64");
+  assert.equal(silence[0], silence.length - 1);
+  const sound = await decodeFrames(new Uint8Array(Buffer.concat([silence, silence, silence])), exports);
+  assert.equal(sound.length, 960);
+  assert.ok(sound.every((sample) => Math.abs(sample) < 0.01));
+  await assert.rejects(decodeFrames(new Uint8Array([4, 255, 255, 255, 255]), exports));
+});

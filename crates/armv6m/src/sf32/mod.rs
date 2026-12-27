@@ -718,7 +718,9 @@ pub struct Sf32 {
     woken: u32,
     /// The microphone: when it has next filled half its buffer.
     pdm: Option<u64>,
-    /// What it is to hear.
+    /// What it is to hear: samples from outside, and, between them, what a
+    /// voice made here says.
+    heard: VecDeque<i16>,
     speech: Speech,
     tsen: Option<u64>,
     /// MAILBOX2's pending doorbells, and whether someone holds its mutex.
@@ -773,6 +775,7 @@ impl Default for Sf32 {
             gpio_isr: [0; 2],
             woken: 0,
             pdm: None,
+            heard: VecDeque::new(),
             speech: Speech::default(),
             tsen: None,
             bells: 0,
@@ -1107,6 +1110,23 @@ impl Sf32 {
     /// How many times it has started.
     pub fn buzzes(&self) -> u64 {
         self.board.haptics.starts
+    }
+
+    /// How many samples the microphone would take now, to have a fifth of a
+    /// second in hand: none while it is off, or at any rate but 16,000 a
+    /// second, which is what it is given.
+    pub fn listening(&self) -> usize {
+        if self.pdm.is_none() {
+            return 0;
+        }
+        let (words, took) = self.pdm_chunk();
+        let rate = u64::from(words) * 2 * SECOND / took.max(1);
+        if rate.abs_diff(u64::from(Speech::RATE)) > 100 { 0 } else { (Speech::RATE as usize / 5).saturating_sub(self.heard.len()) }
+    }
+
+    /// Sound from outside, for the microphone to hear next.
+    pub fn hear(&mut self, samples: impl Iterator<Item = i16>) {
+        self.heard.extend(samples);
     }
 
     /// Someone speaks near the microphone, for so long.
@@ -1466,6 +1486,7 @@ impl Sf32 {
                 if self.reg(unit, 0) & 1 == 0 {
                     self.pdm = None;
                     self.speech.unheard();
+                    self.heard.clear();
                 }
             }
             Unit::Mailbox1 => match offset {
@@ -1790,7 +1811,7 @@ impl Sf32 {
         }
         if self.pdm.is_some_and(|at| at <= now) {
             let (words, _) = self.pdm_chunk();
-            let sound = (0..2 * words).flat_map(|_| self.speech.sample().to_le_bytes()).collect();
+            let sound = (0..2 * words).flat_map(|_| self.heard.pop_front().unwrap_or_else(|| self.speech.sample()).to_le_bytes()).collect();
             self.given.push((REQ_PDM_L, sound));
             self.pdm = None;
         }

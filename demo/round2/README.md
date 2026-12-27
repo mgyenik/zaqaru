@@ -71,8 +71,11 @@ none is lost but by the phone being away.
 
 The microphone hears silence, or what `say` says near it: a voice's pitch
 and rhythm, not its words, which the phone is told instead of recognizing
-them. It hears nothing of the room the page is open in. The watch has no
-speaker.
+them. Or it hears you: hold **Hold to talk**, below the watch, while it listens,
+and your microphone's sound is the watch's. The page grants it to the
+container as a store, `services/microphone`, which the kernel reads while
+the watch's microphone is on; **Play what it heard** is what reached the
+phone. The watch has no speaker.
 
 The model is made from Pebble OS's drivers and the parts' data sheets, and
 has not been compared with a watch. What the firmware never does with a

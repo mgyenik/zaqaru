@@ -11,7 +11,8 @@
 #                                 by headless Chrome, driven by the same tools
 #   sh scripts/test.sh watch [demo]
 #                                 apps put on a watch from the page, developed
-#                                 against it, and run with their JavaScript
+#                                 against it, and run with their JavaScript;
+#                                 and the watch talked to
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -30,7 +31,7 @@ case "$stage" in
   browser) exec node web/test-switch.mjs "$@" ;;
   watch)
     # One after another: each is a browser and a watch.
-    for test in install live companion; do node "web/test-$test.mjs" "${1:-round2}"; done
+    for test in install live companion talk; do node "web/test-$test.mjs" "${1:-round2}"; done
     ;;
   *) printf 'test: unknown stage: %s\n' "$stage" >&2; exit 2 ;;
 esac

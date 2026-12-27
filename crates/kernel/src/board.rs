@@ -263,6 +263,9 @@ pub struct Board {
     /// each record collected there is stamped with. The board runs only at
     /// crossings, so every record of one run of it has the same.
     stamp: u64,
+    /// The host has granted no microphone: found out when it was asked for
+    /// what it hears.
+    deaf: bool,
     trace_next: u64,
     /// What the USARTs have sent, the latest [`SERIAL_KEPT`] bytes or so.
     pub serial: Vec<u8>,
@@ -1706,6 +1709,7 @@ impl Board {
                 News::Started(uuid) => format!(r#"{{"started":"{}"}}"#, crate::system::server::hex(uuid)),
                 News::Stopped(uuid) => format!(r#"{{"stopped":"{}"}}"#, crate::system::server::hex(uuid)),
                 News::Message(dictionary) => format!(r#"{{"message":"{}"}}"#, crate::system::server::hex(dictionary)),
+                News::Dictated { id, frames, wanted } => format!(r#"{{"dictated":{id},"frames":"{}","wanted":{wanted}}}"#, base64(frames)),
                 News::Answered { id, taken } => format!(r#"{{"answered":{id},"taken":{taken}}}"#),
             })
             .collect();
@@ -2834,6 +2838,18 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
         if !input.is_empty() {
             board.converse(&input);
         }
+        // What is said at the host's microphone, if one is granted, while
+        // the board's is on.
+        let wanted = if board.deaf { 0 } else { 2 * board.machine.listening() };
+        if wanted > 0 {
+            let most = wanted.to_string();
+            let mut samples = Vec::new();
+            match self.store.read(&[crate::paths::MICROPHONE, &[b"pending", most.as_bytes()]].concat(), &mut samples) {
+                crate::abi::StoreOutcome::Present => board.machine.hear(&samples),
+                crate::abi::StoreOutcome::Failed => board.deaf = true,
+                _ => {}
+            }
+        }
         if let Some(now) = self.monotonic() {
             board.advance(now);
         }
@@ -2982,6 +2998,7 @@ impl<S: crate::abi::Store, M: crate::machine::Machine> crate::syscall::Kernel<'_
             name: configuration.name,
             trace: VecDeque::new(),
             stamp: 0,
+            deaf: false,
             trace_next: 0,
             serial: Vec::new(),
             faults: 0,
@@ -3200,6 +3217,7 @@ mod tests {
             name: String::new(),
             trace: VecDeque::new(),
             stamp: 0,
+            deaf: false,
             trace_next: 0,
             serial: Vec::new(),
             faults: 0,

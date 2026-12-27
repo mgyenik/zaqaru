@@ -346,6 +346,10 @@ pub enum News {
     Message(Vec<u8>),
     /// What became of the message sent to it that was given this number.
     Answered { id: u8, taken: bool },
+    /// What the watch heard, in the session of this number, is over: its
+    /// Speex frames, each after its length, and whether anyone who can make
+    /// out the words is wanted to say them ([`Phone::heard`]).
+    Dictated { id: u16, frames: Vec<u8>, wanted: bool },
 }
 
 /// How much news is kept for whoever runs the JavaScript halves.
@@ -685,7 +689,7 @@ impl Phone {
         };
         let answer = self.waiting.as_ref().map(|&(_, since)| since + ANSWER);
         let message = self.messages.first().map(|&(_, at)| at + ANSWER);
-        [resend, open, answer, message, self.life_due()].into_iter().flatten().min()
+        [resend, open, answer, message, self.life_due(), self.voice_due()].into_iter().flatten().min()
     }
 
     /// Time passing: frames not acknowledged are sent again, a session not
@@ -707,6 +711,7 @@ impl Phone {
         }
         self.unanswered_messages(|at| now >= at + ANSWER);
         self.life_tick(now);
+        self.voice_tick(now);
         self.work(now);
     }
 
@@ -922,7 +927,7 @@ impl Phone {
             (endpoint::MUSIC, [command, ..]) => self.music_asked(*command, now),
             (endpoint::PHONE, [command, ..]) => self.call_asked(*command),
             (endpoint::VOICE, _) => self.voice_asked(body),
-            (endpoint::AUDIO, _) => self.audio(body),
+            (endpoint::AUDIO, _) => self.audio(body, now),
             (endpoint::TIMELINE_ACTION, _) => self.action_asked(body),
             // What the watch says of an app's state, and of the time, wants
             // no answer.

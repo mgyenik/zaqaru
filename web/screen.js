@@ -98,8 +98,9 @@ export class ScreenView {
   /// resolves to what came of it, and `phone(line)` asks its phone for
   /// something, the same. `worn()` is called once the board turns
   /// out to be a watch.
-  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null, phone = null, worn = () => {} }) {
+  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null, phone = null, talk = null, worn = () => {} }) {
     this.phone = phone;
+    this.talk = talk;
     this.install = install;
     this.worn = worn;
     this.zone = zone;
@@ -236,6 +237,7 @@ export class ScreenView {
           const { ok, text } = await this.phone(entry[1]);
           this.say(text, ok ? "ok" : "failed");
         };
+        if (this.talk) this.talks(buttons);
       }
       const [button, input] = [row.querySelector("button"), row.querySelector("input")];
       this.said = row.querySelector(".watch-said");
@@ -248,6 +250,46 @@ export class ScreenView {
     const heading = this.canvas.closest(".panel")?.querySelector("h2");
     if (heading) heading.innerHTML = `<span class="path">screen</span> — the watch's; click it and use the arrow keys, or touch it`;
     this.worn();
+  }
+
+  /// The button held to talk to the watch, and the one that plays what the
+  /// phone heard of it.
+  talks(row) {
+    row.insertAdjacentHTML("beforeend", `<button type="button" class="watch-talk" title="hold it, and talk: the watch hears your microphone while it listens — to a reply by voice, say">Hold to talk</button>
+      <button type="button" class="watch-heard" hidden>Play what it heard</button>`);
+    const button = row.querySelector(".watch-talk");
+    let held = false;
+    const set = async (down) => {
+      if (held === down) return;
+      held = down;
+      button.classList.toggle("held", down);
+      try {
+        if (!down) {
+          await this.talk.stop();
+          return this.say("", "ok");
+        }
+        await this.talk.start();
+        if (held) this.say("talk: the watch hears you, when it listens", "busy");
+      } catch (error) {
+        this.say(`the microphone: ${error.message ?? error}`, "failed");
+      }
+    };
+    button.addEventListener("pointerdown", (event) => {
+      button.setPointerCapture?.(event.pointerId);
+      set(true);
+    });
+    for (const lifted of ["pointerup", "pointercancel", "blur"]) button.addEventListener(lifted, () => set(false));
+    for (const [type, down] of [["keydown", true], ["keyup", false]]) {
+      button.addEventListener(type, (event) => event.code === "Space" && (event.preventDefault(), set(down)));
+    }
+  }
+
+  /// What the phone heard of a dictation, to be played: `play()` does.
+  heard(play) {
+    const button = this.canvas.closest(".panel, body").querySelector(".watch-heard");
+    if (!button) return;
+    button.hidden = false;
+    button.onclick = play;
   }
 
   /// Says something of an app beside the watch: `state` is `busy`, `ok` or

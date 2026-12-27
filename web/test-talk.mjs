@@ -1,0 +1,99 @@
+// Talking to a watch, in headless Chrome: a recording is the browser's
+// microphone, and what is said while Talk is held goes through the page, the
+// watch's own microphone, its firmware's Speex and its Bluetooth to its phone;
+// what the phone heard is held against the recording.
+//
+//   node web/test-talk.mjs [demo]     default round2
+//
+// The recording is made with macOS's `say`, or is SPEECH: a mono WAV, 16 bits
+// at 48,000 a second. HEARD names a WAV to write what the phone heard to.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { browse, serve } from "./test-chrome.mjs";
+
+const demo = process.argv[2] ?? "round2";
+const started = Date.now();
+const log = (line) => console.log(`[${((Date.now() - started) / 1000).toFixed(0)} s] ${line}`);
+const work = await mkdtemp(join(tmpdir(), "zaqaru-talk-"));
+let speech = process.env.SPEECH;
+if (!speech) {
+  speech = join(work, "speech.wav");
+  execFileSync("say", ["-o", join(work, "speech.aiff"), "Tell her I will be there at seven with the biscuits"]);
+  execFileSync("afconvert", ["-f", "WAVE", "-d", "LEI16@48000", "-c", "1", join(work, "speech.aiff"), speech]);
+}
+
+/// How loud a sound is, each 50 ms of it.
+function loudness(samples, rate) {
+  const out = [];
+  const step = rate / 20;
+  for (let at = 0; at + step <= samples.length; at += step) out.push(Math.sqrt(samples.slice(at, at + step).reduce((sum, x) => sum + x * x, 0) / step));
+  return out;
+}
+/// How alike two are, wherever one begins in the other: 1 is the same.
+function alike(a, b) {
+  let best = 0;
+  for (let shift = -20; shift < b.length; shift++) {
+    const pairs = a.map((x, i) => [x, b[i + shift] ?? 0]);
+    const mean = (n) => pairs.reduce((sum, pair) => sum + pair[n], 0) / pairs.length;
+    const [ma, mb] = [mean(0), mean(1)];
+    const [ab, aa, bb] = pairs.reduce(([ab, aa, bb], [x, y]) => [ab + (x - ma) * (y - mb), aa + (x - ma) ** 2, bb + (y - mb) ** 2], [0, 0, 0]);
+    best = Math.max(best, ab / Math.sqrt(aa * bb || 1));
+  }
+  return best;
+}
+
+const server = await serve();
+let page;
+try {
+  // Chrome's audio service, in its sandbox, cannot read the recording, and
+  // is silent: this test's Chrome has it in the browser's own process.
+  page = await browse(`${server.url}/web/?demo=${demo}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${speech}%noloop`, "--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess", "--autoplay-policy=no-user-gesture-required"]);
+  const { evaluate, until } = page;
+  const press = async (code) => {
+    await evaluate(`new Promise((done) => { const c = document.querySelector(".screen-canvas"); c.focus(); c.dispatchEvent(new KeyboardEvent("keydown", { code: "${code}" })); setTimeout(() => { c.dispatchEvent(new KeyboardEvent("keyup", { code: "${code}" })); setTimeout(done, 1500); }, 150); })`);
+  };
+  const phone = async (name) => {
+    await evaluate(`document.querySelector(".watch-said").dataset.state = "", [...document.querySelectorAll(".watch-phone button")].find((b) => b.textContent === "${name}").click()`);
+    await until(name, `document.querySelector(".watch-said").dataset.state === "ok"`, 60);
+  };
+  await until("the watch, and its button to talk", `!!document.querySelector(".watch-talk")`);
+  await phone("Notify");
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await press("ArrowRight"); // its actions: Dismiss, and Reply
+  await press("ArrowDown");
+  await press("ArrowRight"); // Reply, and by voice
+  await press("ArrowRight");
+  log("the watch listens");
+  const talk = (type) => evaluate(`document.querySelector(".watch-talk").dispatchEvent(new KeyboardEvent("${type}", { code: "Space" }))`);
+  await talk("keydown");
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await talk("keyup");
+  await until("the phone to have heard it", `!!window.zaqaruHeard`, 30)
+    .catch(async (error) => { throw Error(`${error.message}; beside the watch: ${await evaluate(`document.querySelector(".watch-said").textContent`)}\n${JSON.stringify(await evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone)`))}`); });
+  const heard = await evaluate(`Array.from(window.zaqaruHeard.sound)`);
+  log(`the phone heard ${(heard.length / 16000).toFixed(1)} s`);
+  if (process.env.HEARD) {
+    const wav = Buffer.alloc(44 + 2 * heard.length);
+    wav.write("RIFF"), wav.writeUInt32LE(36 + 2 * heard.length, 4), wav.write("WAVEfmt ", 8), wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20), wav.writeUInt16LE(1, 22), wav.writeUInt32LE(16000, 24), wav.writeUInt32LE(32000, 28), wav.writeUInt16LE(2, 32), wav.writeUInt16LE(16, 34);
+    wav.write("data", 36), wav.writeUInt32LE(2 * heard.length, 40);
+    heard.forEach((x, i) => wav.writeInt16LE(Math.round(x * 32767), 44 + 2 * i));
+    await writeFile(process.env.HEARD, wav);
+  }
+  const file = await readFile(speech);
+  const data = file.indexOf("data") + 8;
+  const said = Array.from(new Int16Array(file.buffer.slice(file.byteOffset + data, file.byteOffset + data + (file.length - data & ~1))));
+  const likeness = alike(loudness(said, 48000), loudness(heard, 16000));
+  log(`it is ${(100 * likeness).toFixed(0)}% like what was said`);
+  assert.ok(likeness > 0.85, "what the phone heard is not what was said");
+  assert.ok(await evaluate(`!document.querySelector(".watch-heard").hidden`), "what was heard cannot be played");
+  if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}.png`, Buffer.from((await page.send("Page.captureScreenshot")).data, "base64"));
+  console.log("passed");
+} finally {
+  await page?.close();
+  server.close();
+  await rm(work, { recursive: true, force: true });
+}

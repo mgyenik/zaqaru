@@ -160,7 +160,7 @@ impl Item<'_> {
 impl Phone {
     /// Whether `words` begin with something [`Phone::live`] does.
     pub fn lives(words: &str) -> bool {
-        matches!(words.split_whitespace().next(), Some("music" | "call" | "weather" | "event" | "open" | "remove" | "say"))
+        matches!(words.split_whitespace().next(), Some("music" | "call" | "weather" | "event" | "open" | "remove" | "say" | "heard"))
     }
 
     /// Has something go on on the phone:
@@ -172,7 +172,8 @@ impl Phone {
     ///   tomorrow's;
     /// - `event IN FOR TITLE[ @ PLACE]`: minutes from now, and long;
     /// - `open APP` and `remove APP`, of those it has installed;
-    /// - `say WORDS`: what is said near the watch ([`Phone::overhear`]).
+    /// - `say WORDS`: what is said near the watch ([`Phone::overhear`]);
+    /// - `heard SESSION WORDS`: what it heard ([`Phone::heard`]).
     pub fn live(&mut self, words: &str, now: u64) -> Result<(), String> {
         let (verb, rest) = words.trim().split_once(char::is_whitespace).unwrap_or((words.trim(), ""));
         let rest = rest.trim();
@@ -182,6 +183,7 @@ impl Phone {
             "weather" => self.weather(rest, now)?,
             "event" => self.event(rest, now)?,
             "say" => self.overhear(rest)?,
+            "heard" => self.heard(rest)?,
             "open" | "remove" => {
                 let app = self.installed.iter().find(|app| app.name.eq_ignore_ascii_case(rest)).cloned();
                 let app = app.ok_or_else(|| format!("phone {verb}: the phone has installed no app called `{rest}`"))?;

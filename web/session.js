@@ -50,6 +50,7 @@
 //               { type: "open", id, port, binary }       live: a connection that stays open; `binary`: what the
 //                                                       guest writes comes back as bytes rather than text
 //               { type: "write", id, data }              live: more for an open connection, a string or bytes
+//               { type: "microphone", begin | samples | end }  live: what is said to the page
 //               { type: "close", id }                    live: that connection's end, from this side
 // Messages out: { type: "loaded", ... }  { type: "progress", ... }
 //               { type: "state", ... }   { type: "value", id, path, value | error }
@@ -67,10 +68,12 @@ let application = null;
 
 import { Checkpoints } from "./checkpoints.js";
 import { decode, inflate, refill } from "./snapshot.js";
+import { Microphone } from "./microphone.js";
 import { WebUsb } from "./usb.js";
 
 let module = null;
 let usb = null; // the WebUSB store, when the browser has WebUSB
+const microphone = new Microphone(); // what is said to the page
 let tape = null;
 let settled = null; // a replayed tape's `loaded` message: all there is to tell a client
 let began_ = null; // live: where the logs stood at the load, which history is told from
@@ -305,6 +308,7 @@ export async function load({ module: moduleBytes, tape: tapeBytes, snapshot: sna
     inflated = performance.now() - inflating;
     const mounts = MountTable.load(file.mounts, { edge });
     if (usb) mounts.mount(["services", "usb"], usb);
+    mounts.mount(["services", "microphone"], microphone);
     mounts.record();
     observed = mounts.observe();
     live = await Container.continueFrom(module, file, mounts);
@@ -315,6 +319,7 @@ export async function load({ module: moduleBytes, tape: tapeBytes, snapshot: sna
   } else {
     const mounts = standardMounts({ seed: null, config: { trace: 1 }, edge });
     if (usb) mounts.mount(["services", "usb"], usb);
+    mounts.mount(["services", "microphone"], microphone);
     mounts.record();
     observed = mounts.observe();
     live = await Container.instantiate(module, mounts);
@@ -924,6 +929,12 @@ export async function handle(client, message) {
     else if (message.type === "close") {
       client.streams.get(message.id)?.close();
       client.streams.delete(message.id);
+    }
+    // Someone talks to the page, for a board that listens.
+    else if (message.type === "microphone") {
+      if (message.begin) microphone.begin();
+      else if (message.samples) microphone.hear(Int16Array.from(message.samples));
+      else if (message.end) microphone.end();
     }
     // The page has been granted a USB device: attach it, and the next
     // program to start finds it.

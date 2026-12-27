@@ -2,18 +2,23 @@
 //! what is chosen of a notification, a reply among it.
 //!
 //! The watch sends what its microphone picks up, as Speex, and the phone
-//! says what was said. No recognizer listens to it here: what is said near
-//! the watch is told both the microphone, as sound, and the phone, in words
-//! ([`Phone::overhear`]), and the phone knows as many of the words as it has been
-//! sent the sound of.
+//! says what was said. Two ways it can know. What is said near the watch may
+//! be told both the microphone, as sound, and the phone, in words
+//! ([`Phone::overhear`]): it knows as many of the words as it has been sent
+//! the sound of. Or, of a real voice, it tells whoever runs it what it heard
+//! ([`News::Dictated`]), and is told the words ([`Phone::heard`]).
 
-use super::{endpoint, Phone};
+use super::{endpoint, News, Phone, PS};
 
 /// How long a word takes to say, and how long a frame of sound lasts.
 const WORD_MS: u32 = 350;
 const FRAME_MS: u32 = 20;
 /// The quiet after the last word that says there are no more.
 const PAUSE_MS: u32 = 400;
+/// The same, of a voice whose words are not known beforehand.
+const HUSH_MS: u32 = 1200;
+/// How long it waits to be told the words: the watch gives it 15 seconds.
+const WORDS_WAIT: u64 = 13 * PS;
 
 const DICTATION: u8 = 1;
 const REMINDER: u8 = 3;
@@ -43,6 +48,10 @@ struct Dictation {
     /// silence, an encoder makes the same frame again and again.
     last: Vec<u8>,
     varied: u32,
+    /// How many there have been, last, of silence.
+    still: u32,
+    /// Them all, each after its length.
+    sound: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +59,8 @@ pub(super) struct Voice {
     /// The words said, and the frame they began at.
     said: Option<(Vec<String>, u32)>,
     dictation: Option<Dictation>,
+    /// One that is over, whose words it waits to be told, and since when.
+    unread: Option<(Dictation, u64)>,
     /// The notifications passed on: their ids, and whom they are from.
     pub(super) notes: Vec<([u8; 16], String)>,
 }
@@ -104,7 +115,7 @@ impl Phone {
         let mut answer = vec![0x01, from_app, 0, 0, 0, *kind, if taken { 0 } else { RESULT_DISABLED }];
         if taken {
             let app = attribute_in(attributes, 0x03).and_then(|uuid| uuid.try_into().ok());
-            self.voice.dictation = Some(Dictation { id: u16::from_le_bytes([*low, *high]), kind: *kind, app, frames: 0, last: Vec::new(), varied: 0 });
+            self.voice.dictation = Some(Dictation { id: u16::from_le_bytes([*low, *high]), kind: *kind, app, frames: 0, last: Vec::new(), varied: 0, still: 0, sound: Vec::new() });
         } else {
             answer.extend([*low, *high]);
         }
@@ -112,7 +123,7 @@ impl Phone {
     }
 
     /// Sound, from the watch, or the end of it.
-    pub(super) fn audio(&mut self, body: &[u8]) {
+    pub(super) fn audio(&mut self, body: &[u8], now: u64) {
         let [command, low, high, rest @ ..] = body else { return };
         let id = u16::from_le_bytes([*low, *high]);
         let Some(dictation) = self.voice.dictation.as_mut().filter(|dictation| dictation.id == id) else { return };
@@ -122,30 +133,67 @@ impl Phone {
                 if dictation.last != sound {
                     dictation.varied += u32::from(*frames);
                     dictation.last = sound.to_vec();
+                    dictation.still = 0;
+                } else {
+                    dictation.still += u32::from(*frames);
                 }
+                dictation.sound.extend(sound);
+                let hushed = dictation.varied * FRAME_MS >= PAUSE_MS && dictation.still * FRAME_MS >= HUSH_MS;
                 let heard = dictation.frames;
                 let over = |(said, from): &(Vec<String>, u32)| (heard - from) * FRAME_MS >= said.len() as u32 * WORD_MS + PAUSE_MS;
-                if self.voice.said.as_ref().is_some_and(over) {
+                if self.voice.said.as_ref().map_or(hushed, over) {
                     self.send(endpoint::AUDIO, &[0x03, *low, *high]);
-                    self.taken_down();
+                    self.listened(now);
                 }
             }
-            (0x03, _) => self.taken_down(),
+            (0x03, _) => self.listened(now),
             _ => {}
         }
     }
 
-    /// Tells the watch what was said.
-    fn taken_down(&mut self) {
-        let Some(Dictation { id, kind, app, frames, varied, .. }) = self.voice.dictation.take() else { return };
-        // A word is known once all of it is heard.
-        let words = match self.voice.said.take() {
+    /// The watch has stopped listening: what was said is known, or asked.
+    fn listened(&mut self, now: u64) {
+        let Some(dictation) = self.voice.dictation.take() else { return };
+        let said = self.voice.said.take();
+        let silent = dictation.varied * FRAME_MS < PAUSE_MS;
+        if !silent {
+            self.tell(News::Dictated { id: dictation.id, frames: dictation.sound.clone(), wanted: said.is_none() });
+        }
+        match said {
+            // A word is known once all of it is heard.
             Some((mut said, from)) => {
-                said.truncate(((frames - from) * FRAME_MS / WORD_MS) as usize);
-                said
+                said.truncate(((dictation.frames - from) * FRAME_MS / WORD_MS) as usize);
+                self.taken_down(dictation, said);
             }
-            None => Vec::new(),
-        };
+            None if silent => self.taken_down(dictation, Vec::new()),
+            None => self.voice.unread = Some((dictation, now)),
+        }
+    }
+
+    /// Someone has made out the words of a session: `SESSION WORDS`, or no
+    /// words if there were none.
+    pub fn heard(&mut self, words: &str) -> Result<(), String> {
+        let mut words = words.split_whitespace();
+        let id = words.next().and_then(|id| id.parse::<u16>().ok()).ok_or("phone heard: expected a session's number, and its words")?;
+        let (dictation, _) = self.voice.unread.take_if(|(unread, _)| unread.id == id).ok_or("phone heard: no words are awaited of that session")?;
+        self.taken_down(dictation, words.map(|word| word.chars().filter(|c| !c.is_control()).collect()).collect());
+        Ok(())
+    }
+
+    pub(super) fn voice_due(&self) -> Option<u64> {
+        self.voice.unread.as_ref().map(|&(_, since)| since + WORDS_WAIT)
+    }
+
+    /// Nobody made the words out: the watch is told so before it gives up.
+    pub(super) fn voice_tick(&mut self, now: u64) {
+        if self.voice_due().is_some_and(|due| now >= due) {
+            let (dictation, _) = self.voice.unread.take().unwrap();
+            self.taken_down(dictation, Vec::new());
+        }
+    }
+
+    /// Tells the watch what was said.
+    fn taken_down(&mut self, Dictation { id, kind, app, frames, varied, .. }: Dictation, words: Vec<String>) {
         let mut attributes: Vec<Vec<u8>> = app.iter().map(|uuid| attribute(0x03, uuid)).collect();
         if kind == REMINDER {
             attributes.push(attribute(0x04, words.join(" ").as_bytes()));
@@ -161,7 +209,7 @@ impl Phone {
         result.extend([if words.is_empty() { RESULT_NOTHING } else { 0 }, attributes.len() as u8]);
         result.extend(attributes.concat());
         self.send(endpoint::VOICE, &result);
-        let sound = format!("{:.1} s of {}", f64::from(frames * FRAME_MS) / 1000.0, if varied * 2 > frames { "sound" } else { "silence" });
+        let sound = format!("{:.1} s of {}", f64::from(frames * FRAME_MS) / 1000.0, if varied * FRAME_MS >= PAUSE_MS { "sound" } else { "silence" });
         self.outcome(if words.is_empty() { format!("took down nothing, from {sound}") } else { format!("took down \"{}\", from {sound}", words.join(" ")) });
     }
 
@@ -247,6 +295,28 @@ mod tests {
         phone.received(endpoint::AUDIO, &[0x03, 2, 0], 0);
         assert_eq!(sent(&mut phone)[1].1[7], RESULT_NOTHING);
         assert_eq!(phone.outcomes.last().unwrap(), "took down nothing, from 0.4 s of silence");
+    }
+
+    #[test]
+    fn a_voices_words_are_asked_for_once_it_falls_silent() {
+        let mut phone = phone();
+        setup(&mut phone, 3, None);
+        hear(&mut phone, 3, 100);
+        (0..61).for_each(|_| hear(&mut phone, 3, 1));
+        assert_eq!(sent(&mut phone).last().unwrap(), &(endpoint::AUDIO, vec![0x03, 3, 0]));
+        let (_, news) = phone.news(0);
+        let News::Dictated { id: 3, frames, wanted: true } = news.last().unwrap() else { panic!() };
+        assert_eq!((frames.len(), &frames[..6]), (3 * 161, &[2, 0xAA, 0, 2, 0xAA, 1][..]));
+        assert!(phone.heard("4 no").is_err());
+        phone.heard("3 hello there").unwrap();
+        assert!(phone.outcomes.last().unwrap().starts_with("took down \"hello there\", from 3.2 s of sound"));
+        // And with nobody to say them, there are none.
+        setup(&mut phone, 4, None);
+        hear(&mut phone, 4, 30);
+        phone.received(endpoint::AUDIO, &[0x03, 4, 0], PS);
+        assert_eq!(phone.due(), Some(14 * PS));
+        phone.tick(14 * PS);
+        assert!(phone.outcomes.last().unwrap().starts_with("took down nothing"));
     }
 
     #[test]

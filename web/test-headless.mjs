@@ -55,6 +55,8 @@ const up = demo === "round2" ? { field: "watch.phone.connected", op: "==", value
 /// Everything a tool does, on session `id`.
 async function tools(id) {
   const seen = async (...at) => (await said("read", id, "board", "--field", up.field, ...at, "--max", "0")).includes(up.value);
+  // A page offers its session before it has loaded anything into it.
+  await until(`${id} to be loaded`, async () => !/nothing is loaded/.test((await debug("read", id, "board", "--field", up.field, "--max", "0")).err));
   await until(`${id}'s watch to be up`, () => seen());
   const found = await json("find", id, "board", "--field", up.field, "--op", up.op, "--value", up.value);
   assert.ok(found.found && !String(found.was).includes(up.value));

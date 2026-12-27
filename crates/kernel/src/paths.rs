@@ -60,6 +60,12 @@ pub const NET_EVENTS: &[&[u8]] = &[b"iso", b"net", b"events"];
 /// has the board's probe, if it has a board, and no other device.
 pub const USB: &[&[u8]] = &[b"services", b"usb"];
 
+/// Where a microphone is granted, for a board that has one to hear with:
+/// `pending/{max}` reads at most so many bytes of its samples — 16 bits, the
+/// low byte first, 16,000 a second — or is absent while there are none. Read
+/// only while the board's own microphone is on.
+pub const MICROPHONE: &[&[u8]] = &[b"services", b"microphone"];
+
 /// Kernel diagnostics. Distinct from guest stderr on purpose: a container's
 /// own output and the kernel's complaints about it must never be interleaved
 /// into one stream that nobody can separate afterwards.

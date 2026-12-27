@@ -30,6 +30,8 @@ function tellShell(message) {
 // and when the first answer arrives it stands the machine on the instant
 // the request came in and shows everything.
 
+import { Talk } from "./microphone.js";
+import { decodeFrames } from "./speex/speex.js";
 import { request as requestUsb } from "./usb.js";
 import * as bench from "./bench.js";
 import { MemoryView } from "./memory.js";
@@ -496,7 +498,10 @@ worker.onmessage = (event) => {
     if (message.ended) terminalWrite(`\n[the session ended${message.error ? `: ${message.error}` : ""}]\n`);
     return;
   }
-  if (message.type === "news") return companionHost?.news(message.value);
+  if (message.type === "news") {
+    for (const item of message.value.news) if (item.dictated !== undefined) dictated(item);
+    return companionHost?.news(message.value);
+  }
   if (message.type === "value") {
     const waiting = reads.get(message.id);
     reads.delete(message.id);
@@ -1045,7 +1050,7 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), phone: (line) => installer.ask(line), worn: takeLiveApp });
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), phone: (line) => installer.ask(line), talk: new Talk((message) => worker.postMessage({ type: "microphone", ...message })), worn: takeLiveApp });
   const companion = document.createElement("div");
   companion.className = "companion";
   companion.hidden = true;
@@ -1226,6 +1231,21 @@ function companionLine(line) {
     worker.postMessage({ type: "open", id: companionId, port: terminalPort });
   }
   worker.postMessage({ type: "write", id: companionId, data: line + "\n" });
+}
+
+/// What a watch's phone has heard of a dictation: kept to be played.
+async function dictated({ dictated: session, frames }) {
+  const sound = await decodeFrames(Uint8Array.from(atob(frames), (c) => c.charCodeAt(0)));
+  window.zaqaruHeard = { session, sound };
+  screenView?.heard(() => {
+    const context = new AudioContext();
+    const buffer = context.createBuffer(1, sound.length, 16000);
+    buffer.copyToChannel(sound, 0);
+    const source = new AudioBufferSourceNode(context, { buffer });
+    source.connect(context.destination);
+    source.onended = () => context.close();
+    source.start();
+  });
 }
 
 /// What installs an app on a watch: see `install.js`.
