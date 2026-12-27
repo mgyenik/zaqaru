@@ -58,6 +58,7 @@ pub mod endpoint {
     pub const BLOB_DB: u16 = 0xB1DB;
     pub const BLOB_DB_BACK: u16 = 0xB2DB;
     pub const MUSIC: u16 = 0x0020;
+    pub const APP_MESSAGE: u16 = 0x0030;
     pub const APP_LOG: u16 = 0x07D6;
     pub const PUT_BYTES: u16 = 0xBEEF;
 }
@@ -171,6 +172,17 @@ pub struct App {
     /// Its parts, each with the kind of thing a transfer says it is: the
     /// binary, then its resources and its worker if it has them.
     pub parts: Vec<(u8, Vec<u8>)>,
+    /// Its other half, if it has one, which runs on the phone.
+    pub companion: Option<Companion>,
+}
+
+/// An app's JavaScript half (PebbleKit JS), as its `.pbw` has it, and what
+/// the `.pbw` says of the app: `appinfo.json`, with its messages' keys. The
+/// phone runs neither: whoever holds the phone does (see [`Phone::news`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Companion {
+    pub script: Vec<u8>,
+    pub info: Vec<u8>,
 }
 
 /// The kinds of thing a transfer carries, of those an app is made of.
@@ -212,7 +224,7 @@ impl App {
         let mut parts = vec![(PART_BINARY, binary)];
         parts.extend(resources.map(|bytes| (PART_RESOURCES, bytes)));
         parts.extend(worker.map(|bytes| (PART_WORKER, bytes)));
-        Ok(App { name, uuid, metadata, parts })
+        Ok(App { name, uuid, metadata, parts, companion: None })
     }
 
     /// The app in a `.pbw` — a zip, a directory a platform — for a watch
@@ -241,7 +253,9 @@ impl App {
             crate::zip::entry(pbw, &format!("{directory}{name}"))
         };
         let binary = part("application", Some("pebble-app.bin")).ok_or("the .pbw has no app binary for this watch")?;
-        App::new(binary, part("resources", None), part("worker", None))
+        let mut app = App::new(binary, part("resources", None), part("worker", None))?;
+        app.companion = crate::zip::entry(pbw, "pebble-js-app.js").map(|script| Companion { script, info: crate::zip::entry(pbw, "appinfo.json").unwrap_or_default() });
+        Ok(app)
     }
 
     pub fn size(&self) -> usize {
@@ -311,6 +325,21 @@ enum Hearing {
     FrameEscape(Vec<u8>),
 }
 
+/// Something for an app's JavaScript half, or whoever runs it, to know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The watch has started an app that has one, or stopped it.
+    Started([u8; 16]),
+    Stopped([u8; 16]),
+    /// The app has sent a message: a dictionary, as Pebble lays one out.
+    Message(Vec<u8>),
+    /// What became of the message sent to it that was given this number.
+    Answered { id: u8, taken: bool },
+}
+
+/// How much news is kept for whoever runs the JavaScript halves.
+const NEWS_KEPT: usize = 256;
+
 /// The phone: see the module.
 #[derive(Clone, Debug, Default)]
 pub struct Phone {
@@ -362,6 +391,16 @@ pub struct Phone {
     /// The lines apps have logged, not yet taken (see `take_logged`): only
     /// over the air, as on a console the firmware writes them there itself.
     logged: Vec<String>,
+    /// The app the watch says it is running.
+    running: Option<[u8; 16]>,
+    /// The running app's JavaScript half has been said to have started.
+    started: bool,
+    /// News for the JavaScript halves, the oldest first, and how much there
+    /// has ever been.
+    news: VecDeque<News>,
+    news_ever: u64,
+    /// Messages sent to the app and not answered: their numbers, and when.
+    messages: Vec<(u8, u64)>,
     pub frames_sent: u64,
     pub frames_resent: u64,
 }
@@ -448,6 +487,7 @@ impl Phone {
         if failed {
             self.fail("the watch reset");
         }
+        self.runs(None);
     }
 
     /// Bytes for the watch's console, if there are any to send now.
@@ -462,6 +502,7 @@ impl Phone {
         self.stream_out.clear();
         self.introduce();
         self.send(endpoint::APP_LOG, &[1]);
+        self.ask_what_runs();
         // A phone sets the time of a watch it meets, if it knows its zone.
         if let (Some((utc, at)), Some((offset, zone))) = (self.clock, self.zone.clone()) {
             if !self.jobs.iter().any(|job| matches!(job, Job::Time { .. })) {
@@ -499,6 +540,90 @@ impl Phone {
         self.zone = Some((offset, zone.clone()));
         self.jobs.push_back(Job::Time { utc, at: now, offset, zone });
         self.work(now);
+    }
+
+    /// The app running, if it has a JavaScript half, and that.
+    pub fn companion(&self) -> Option<&App> {
+        self.installed.iter().find(|app| self.started && Some(app.uuid) == self.running)
+    }
+
+    /// The news after the first `since` there ever was, and how much there
+    /// has been. Some is missing if it was left too long.
+    pub fn news(&self, since: u64) -> (u64, impl Iterator<Item = &News>) {
+        let kept = self.news_ever - self.news.len() as u64;
+        (self.news_ever, self.news.iter().skip(since.saturating_sub(kept) as usize))
+    }
+
+    fn tell(&mut self, news: News) {
+        self.news.push_back(news);
+        self.news_ever += 1;
+        if self.news.len() > NEWS_KEPT {
+            self.news.pop_front();
+        }
+    }
+
+    /// Asks the watch what it is running, which it may have begun before
+    /// there was a session to say so in.
+    fn ask_what_runs(&mut self) {
+        let mut status = vec![0x03];
+        status.extend([0; 16]);
+        self.send(endpoint::APP_RUN_STATE, &status);
+    }
+
+    /// Gives up on the messages `lost` says to, sent and not answered.
+    fn unanswered_messages(&mut self, lost: impl Fn(u64) -> bool) {
+        for (id, at) in std::mem::take(&mut self.messages) {
+            if lost(at) {
+                self.tell(News::Answered { id, taken: false });
+            } else {
+                self.messages.push((id, at));
+            }
+        }
+    }
+
+    /// The watch runs `app` now, or nothing the phone knows of.
+    fn runs(&mut self, app: Option<[u8; 16]>) {
+        if self.started {
+            self.started = false;
+            self.messages.clear();
+            self.tell(News::Stopped(self.running.unwrap()));
+        }
+        self.running = app;
+        self.start_companion();
+    }
+
+    /// Says the running app's JavaScript half has started, if it has one.
+    /// The watch can say it runs an app before it is known to be installed.
+    fn start_companion(&mut self) {
+        let Some(uuid) = self.running.filter(|_| !self.started) else { return };
+        if self.installed.iter().any(|app| app.uuid == uuid && app.companion.is_some()) {
+            self.started = true;
+            self.tell(News::Started(uuid));
+        }
+    }
+
+    /// Sends the running app a message from its JavaScript half: `words`
+    /// are the app's UUID, a number to know the answer by, and a dictionary,
+    /// the first and last in hex.
+    pub fn message_app(&mut self, words: &str, now: u64) -> Result<(), String> {
+        let bytes = |hex: &str| -> Option<Vec<u8>> {
+            (hex.len() % 2 == 0 && hex.is_ascii()).then(|| (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect())?
+        };
+        let expected = "phone message: expected an app's UUID, a number to 255 and a dictionary, in hex";
+        let [uuid, id, dictionary] = words.split_whitespace().collect::<Vec<_>>()[..] else { return Err(expected.into()) };
+        let (Some(uuid), Ok(id), Some(dictionary)) = (bytes(uuid), id.parse::<u8>(), bytes(dictionary)) else { return Err(expected.into()) };
+        let open = self.by_air || self.session == Session::Open;
+        if !self.started || !open || self.running.map(Vec::from) != Some(uuid.clone()) || uuid.len() + dictionary.len() + 2 > usize::from(u16::MAX) {
+            self.tell(News::Answered { id, taken: false });
+            return Ok(());
+        }
+        let mut push = vec![0x01, id];
+        push.extend(uuid);
+        push.extend(dictionary);
+        self.send(endpoint::APP_MESSAGE, &push);
+        self.messages.push((id, now));
+        self.work(now);
+        Ok(())
     }
 
     /// Whether apps have logged anything since it was last taken.
@@ -544,7 +669,8 @@ impl Phone {
             _ => None,
         };
         let answer = self.waiting.as_ref().map(|&(_, since)| since + ANSWER);
-        [resend, open, answer].into_iter().flatten().min()
+        let message = self.messages.first().map(|&(_, at)| at + ANSWER);
+        [resend, open, answer, message].into_iter().flatten().min()
     }
 
     /// Time passing: frames not acknowledged are sent again, a session not
@@ -564,6 +690,7 @@ impl Phone {
             self.waiting = None;
             self.fail("the watch did not answer; its screen may say why");
         }
+        self.unanswered_messages(|at| now >= at + ANSWER);
         self.work(now);
     }
 
@@ -573,6 +700,7 @@ impl Phone {
         self.queue.clear();
         self.stream.clear();
         self.session = Session::Closed;
+        self.unanswered_messages(|_| true);
         if self.waiting.take().is_some() || !self.by_air && matches!(self.jobs.front(), Some(Job::Install(_))) {
             self.fail(why);
         }
@@ -624,6 +752,7 @@ impl Phone {
                     self.session = Session::Open;
                     self.stream.clear();
                     self.introduce();
+                    self.ask_what_runs();
                 }
             }
             Some((&OP_CLOSE, _)) => {
@@ -739,6 +868,30 @@ impl Phone {
                 let cookie = ours.unwrap_or(u32::from_be_bytes(cookie[..4].try_into().unwrap()));
                 self.transferred(part, sent, cookie, phase, now);
             }
+            (endpoint::APP_RUN_STATE, [0x01, uuid @ ..]) if uuid.len() >= 16 => {
+                let uuid: [u8; 16] = uuid[..16].try_into().unwrap();
+                self.runs(Some(uuid));
+            }
+            (endpoint::APP_RUN_STATE, [0x02, uuid @ ..]) if uuid.len() >= 16 => {
+                if self.running.is_some_and(|running| running == uuid[..16]) {
+                    self.runs(None);
+                }
+            }
+            // A message from an app is for its JavaScript half; one with
+            // none here to take it is refused, as a phone refuses it.
+            (endpoint::APP_MESSAGE, [0x01, id, rest @ ..]) if rest.len() >= 16 => {
+                let ours = self.started && self.running.is_some_and(|running| running == rest[..16]);
+                self.send(endpoint::APP_MESSAGE, &[if ours { 0xFF } else { 0x7F }, *id]);
+                if ours {
+                    self.tell(News::Message(rest[16..].to_vec()));
+                }
+            }
+            (endpoint::APP_MESSAGE, [answer @ (0xFF | 0x7F), id, ..]) => {
+                if let Some(at) = self.messages.iter().position(|(sent, _)| sent == id) {
+                    self.messages.remove(at);
+                    self.tell(News::Answered { id: *id, taken: *answer == 0xFF });
+                }
+            }
             // What the watch says of an app's state, and of the time, wants
             // no answer; nor, from a phone that is playing nothing, does what
             // it asks of the music.
@@ -811,8 +964,16 @@ impl Phone {
             Phase::Install => {
                 self.jobs.pop_front();
                 self.outcome(format!("installed {}: {} bytes, in {} part{}", app.name, app.size(), app.parts.len(), if app.parts.len() == 1 { "" } else { "s" }));
+                // The watch can say it runs an app before it says it has the
+                // last of it: a new JavaScript half for one begins then.
+                let another = self.installed.iter().any(|known| known.uuid == app.uuid && known.companion != app.companion);
+                let restart = another && self.running == Some(app.uuid);
                 self.installed.retain(|known| known.uuid != app.uuid);
                 self.installed.push(app);
+                if restart {
+                    self.runs(self.running);
+                }
+                self.start_companion();
             }
         }
     }
@@ -1080,6 +1241,51 @@ mod tests {
     }
 
     #[test]
+    fn an_app_and_its_javascript_half_pass_messages_while_it_runs() {
+        let news = |phone: &Phone, since| phone.news(since).1.cloned().collect::<Vec<_>>();
+        let sent = |phone: &mut Phone| phone.stream_out.drain(..).collect::<Vec<u8>>();
+        let mut app = an_app();
+        app.companion = Some(Companion { script: b"one".to_vec(), info: b"{}".to_vec() });
+        let mut phone = Phone::by_air();
+        phone.opened(0);
+        let push = [&[0x01, 9][..], &[0xAB; 16], b"\0"].concat();
+        let run = [&[0x01][..], &[0xAB; 16]].concat();
+        let stop = [&[0x02][..], &[0xAB; 16]].concat();
+        let line = format!("{} 7 0102", "ab".repeat(16));
+        // Said to run before it is known: it starts once it is.
+        phone.received(endpoint::APP_RUN_STATE, &run, 0);
+        assert_eq!((news(&phone, 0), phone.companion()), (vec![], None));
+        sent(&mut phone);
+        phone.received(endpoint::APP_MESSAGE, &push, 0);
+        assert_eq!(sent(&mut phone), message(endpoint::APP_MESSAGE, &[0x7F, 9]));
+        phone.installed.push(app.clone());
+        phone.start_companion();
+        assert_eq!(phone.companion(), Some(&app));
+        phone.received(endpoint::APP_MESSAGE, &push, 0);
+        assert_eq!(sent(&mut phone), message(endpoint::APP_MESSAGE, &[0xFF, 9]));
+        assert_eq!(news(&phone, 0), [News::Started([0xAB; 16]), News::Message(vec![0])]);
+        // The other way: taken, refused, and not answered.
+        for (at, answer) in [(2, Some(0xFF)), (3, Some(0x7F)), (4, None)] {
+            phone.message_app(&line, 5).unwrap();
+            assert_eq!(sent(&mut phone), message(endpoint::APP_MESSAGE, &[&[0x01, 7][..], &[0xAB; 16], &[1, 2]].concat()));
+            match answer {
+                Some(answer) => phone.received(endpoint::APP_MESSAGE, &[answer, 7], 6),
+                None => {
+                    assert_eq!(phone.due(), Some(5 + ANSWER));
+                    phone.tick(5 + ANSWER);
+                }
+            }
+            assert_eq!(news(&phone, at), [News::Answered { id: 7, taken: answer == Some(0xFF) }]);
+        }
+        // Stopped, it takes no more.
+        phone.received(endpoint::APP_RUN_STATE, &stop, 6);
+        phone.message_app(&line, 6).unwrap();
+        assert_eq!(sent(&mut phone), b"");
+        assert_eq!(news(&phone, 5), [News::Stopped([0xAB; 16]), News::Answered { id: 7, taken: false }]);
+        assert!(phone.message_app("ab 7 01é", 6).is_err());
+    }
+
+    #[test]
     fn what_an_app_logs_is_a_line_with_where_it_was_said() {
         let mut phone = Phone::default();
         let mut body = vec![0xAB; 16];
@@ -1131,20 +1337,21 @@ mod tests {
         }
         assert!(phone.connected() && !phone.busy(), "{}", phone.status());
         assert_eq!(phone.outcomes, ["set the time, in America/New_York (UTC-5:00)", "installed Fixture: 5300 bytes, in 2 parts"]);
-        // What the watch was sent: who the phone is, the time, the app's
+        // What the watch was sent: who the phone is, what it asks the watch
+        // of the app running, the time, the app's
         // entry, its start, then each part begun, sent, checked and ended.
         let endpoints: Vec<u16> = watch.messages.iter().map(|(endpoint, _)| *endpoint).collect();
         use endpoint::*;
         assert_eq!(
             endpoints,
-            [PHONE_VERSION, TIME, BLOB_DB, APP_RUN_STATE, APP_FETCH, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES]
+            [PHONE_VERSION, APP_RUN_STATE, TIME, BLOB_DB, APP_RUN_STATE, APP_FETCH, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES, PUT_BYTES]
         );
-        let time = &watch.messages[1].1;
+        let time = &watch.messages[2].1;
         assert_eq!(time[..7], [0x03, 0x6B, 0x49, 0xD2, 0x01, 0xFE, 0xD4], "a second on, and five hours west");
         assert_eq!(&time[7..], b"\x10America/New_York");
-        let init = &watch.messages[5].1;
+        let init = &watch.messages[6].1;
         assert_eq!(init[..], [0x01, 0, 0, 0x13, 0x88, 0x85, 0, 0, 0, 9], "5000 bytes of binary, for the app the watch numbered 9");
-        let commit = &watch.messages[9].1;
+        let commit = &watch.messages[10].1;
         assert_eq!(commit[..5], [0x03, 0, 0, 0x12, 0x34]);
         assert_eq!(commit[5..], stm32_crc(&an_app().parts[0].1).to_be_bytes());
         assert_eq!(watch.put.len(), 5300);

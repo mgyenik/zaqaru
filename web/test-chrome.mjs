@@ -18,6 +18,7 @@ export async function serve() {
     const path = resolve(root, `.${pathname}${pathname.endsWith("/") ? "index.html" : ""}`);
     const data = path.startsWith(root + sep) ? await readFile(path).catch(() => null) : null;
     if (!data) return response.writeHead(404).end();
+    response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Content-Type", TYPES[extname(path)] ?? "application/octet-stream");
     response.end(request.method === "HEAD" ? undefined : data);
   }).listen(0, "127.0.0.1");

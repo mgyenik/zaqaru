@@ -1,0 +1,19 @@
+{
+  "name": "companion",
+  "author": "zaqaru",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Companion",
+    "uuid": "7a61716b-6172-7500-8e5c-636f6d70616e",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["gabbro"],
+    "capabilities": ["configurable"],
+    "watchapp": { "watchface": false },
+    "messageKeys": ["TEXT", "NUMBER", "BYTES", "PRESSED"],
+    "resources": { "media": [] }
+  }
+}

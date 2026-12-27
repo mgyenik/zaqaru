@@ -928,6 +928,13 @@ impl Board {
                         }
                         Ok(())
                     }
+                    ["message", ..] => {
+                        let words = rest.trim().strip_prefix("message").unwrap_or("");
+                        match self.machine.ask_phone(|phone, now| phone.phone.message_app(words, now)) {
+                            Some(done) => done,
+                            None => self.watch.phone.message_app(words, now),
+                        }
+                    }
                     // A Round 2's is on the other end of its radio, and does
                     // what one does.
                     _ => self
@@ -1646,7 +1653,7 @@ impl Board {
             .enumerate()
             .map(|(n, name)| format!(r#"{{"name":{},"held":{}}}"#, quoted(name), self.watch.held >> n & 1 != 0))
             .collect();
-        let phone = self.machine.phone().map_or(&self.watch.phone, |by_air| &by_air.phone);
+        let phone = self.phone();
         format!(
             r#"{{"buttons":[{}],"touch":{},"vibrating":{},"buzzes":{},"light":{},"wall":{},"phone":{{"connected":{},"busy":{},"outcomes":{}}}}}"#,
             buttons.join(","),
@@ -1659,6 +1666,39 @@ impl Board {
             phone.busy(),
             phone.outcomes_ever,
         )
+    }
+
+    /// The watch's phone, whichever way it reaches the watch.
+    fn phone(&self) -> &armv6m::phone::Phone {
+        self.machine.phone().map_or(&self.watch.phone, |by_air| &by_air.phone)
+    }
+
+    /// The JavaScript half of the app the watch is running, if it has one:
+    /// its UUID, its name, its script and its `appinfo.json`, as base64.
+    pub fn companion_json(&self) -> String {
+        match self.phone().companion() {
+            Some(app) => {
+                let companion = app.companion.as_ref().unwrap();
+                format!(r#"{{"uuid":"{}","name":{},"script":"{}","info":"{}"}}"#, crate::system::server::hex(&app.uuid), crate::system::server::quoted(&app.name), base64(&companion.script), base64(&companion.info))
+            }
+            None => "null".into(),
+        }
+    }
+
+    /// What those who run apps' JavaScript halves should know, after the
+    /// first `since` things there were to: `next` is what to ask with then.
+    pub fn news_json(&self, since: u64) -> String {
+        use armv6m::phone::News;
+        let (next, news) = self.phone().news(since);
+        let news: Vec<String> = news
+            .map(|news| match news {
+                News::Started(uuid) => format!(r#"{{"started":"{}"}}"#, crate::system::server::hex(uuid)),
+                News::Stopped(uuid) => format!(r#"{{"stopped":"{}"}}"#, crate::system::server::hex(uuid)),
+                News::Message(dictionary) => format!(r#"{{"message":"{}"}}"#, crate::system::server::hex(dictionary)),
+                News::Answered { id, taken } => format!(r#"{{"answered":{id},"taken":{taken}}}"#),
+            })
+            .collect();
+        format!(r#"{{"next":{next},"news":[{}]}}"#, news.join(","))
     }
 
     /// What the panel on the board's LTDC shows, if it has been shown a

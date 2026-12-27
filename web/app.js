@@ -33,6 +33,7 @@ function tellShell(message) {
 import { request as requestUsb } from "./usb.js";
 import * as bench from "./bench.js";
 import { MemoryView } from "./memory.js";
+import { CompanionHost } from "./companion.js";
 import { Installer, isApp } from "./install.js";
 import { ScreenView } from "./screen.js";
 import { FIELDS, Options, emptySpec, isEmpty, matches } from "./filters.js";
@@ -495,6 +496,7 @@ worker.onmessage = (event) => {
     if (message.ended) terminalWrite(`\n[the session ended${message.error ? `: ${message.error}` : ""}]\n`);
     return;
   }
+  if (message.type === "news") return companionHost?.news(message.value);
   if (message.type === "value") {
     const waiting = reads.get(message.id);
     reads.delete(message.id);
@@ -1033,6 +1035,8 @@ function makeMemoryPanel() {
 // The board's screen: see `screen.js`. Live, the worker sends each new frame
 // itself; at an instant, the panel reads the frame there.
 let screenView = null;
+// What runs the JavaScript of a watch's apps: see `companion.js`.
+let companionHost = null;
 function makeScreenPanel() {
   const element = document.createElement("section");
   element.className = "panel screen-panel";
@@ -1042,6 +1046,11 @@ function makeScreenPanel() {
   $("panels").prepend(element);
   equipPanel(element);
   screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), worn: takeLiveApp });
+  const companion = document.createElement("div");
+  companion.className = "companion";
+  companion.hidden = true;
+  element.append(companion);
+  companionHost = new CompanionHost({ type: companionLine, element: companion });
   // An app dropped on a watch is installed on it; any other file goes where
   // one dropped on the terminal does.
   element.ondragover = (event) => {
@@ -1206,6 +1215,17 @@ async function uploadToTerminal(file) {
   examplesStale = true;
   worker.postMessage({ type: "write", id: terminalId, data: message }, [message.buffer]);
   if (!playing && finished === null) $("play").click();
+}
+
+/// A line from an app's JavaScript half, for the watch: on a session of its
+/// own, as the other may be held by a command that waits for the watch.
+let companionId = null;
+function companionLine(line) {
+  if (companionId === null) {
+    companionId = nextRequest++;
+    worker.postMessage({ type: "open", id: companionId, port: terminalPort });
+  }
+  worker.postMessage({ type: "write", id: companionId, data: line + "\n" });
 }
 
 /// What installs an app on a watch: see `install.js`.

@@ -45,9 +45,15 @@ tools do to this board (`crates/armv6m/src/phone.rs`).
   `gabbro`, or for `chalk`, the first Pebble Round, which its firmware
   scales; the door says which platforms a `.pbw` was built for if neither.
 
-An app's JavaScript half (PebbleKit JS) runs on a phone, and this phone
-runs none: an app that needs it installs, and waits for a phone that
-never answers.
+- **JavaScript.** An app's other half (PebbleKit JS) runs in the page while
+  the watch runs the app: `Pebble.sendAppMessage` and `appmessage`, both ways;
+  `localStorage`, kept from one time to the next; location, if the browser is
+  let have it; and its settings page, opened by **App settings…** below the
+  watch, where what it logs is too. It runs in a sandboxed frame, kept from
+  the page. Its web requests are the browser's, so a server has to allow other
+  sites' (CORS). Timelines, app glances and Pebble accounts are not there. A
+  settings page on the web has to give its answer to the `return_to` in its
+  address, as for the SDK's emulator; one made by Clay needs nothing.
 
 ## What is emulated
 

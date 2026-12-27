@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Settings</title>
+<script>
+  // Where an app's settings page goes when it is done, its answer in the
+  // address: handed to the page that opened it (see companion.js).
+  parent.postMessage({ type: "pebble-close", response: (location.hash || location.search).slice(1) }, "*");
+</script>

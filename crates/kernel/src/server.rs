@@ -160,6 +160,18 @@ impl<'a, S: Store + Clone> System<'a, S> {
                 crate::board::Slot::Present(board) => Ok(board.scanned_json()),
                 _ => Err(Refusal::NotFound),
             },
+            // What a watch's phone has for its apps' JavaScript halves.
+            ["board", "companion"] => match &*self.containers[self.current].process.kernel.board.borrow() {
+                crate::board::Slot::Present(board) => Ok(board.companion_json()),
+                _ => Err(Refusal::NotFound),
+            },
+            ["board", "news", since] => {
+                let since = number(since).ok_or(Refusal::NotFound)?;
+                match &*self.containers[self.current].process.kernel.board.borrow() {
+                    crate::board::Slot::Present(board) => Ok(board.news_json(since)),
+                    _ => Err(Refusal::NotFound),
+                }
+            }
             ["board", "display", since] => {
                 let since = number(since).ok_or(Refusal::NotFound)?;
                 match &*self.containers[self.current].process.kernel.board.borrow() {
@@ -805,7 +817,7 @@ fn memory(pages: &cpu::space::Space, address: u64, length: u64) -> String {
     format!(r#"{{"address":"{address:#x}","bytes":"{}"}}"#, hex(&held))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");

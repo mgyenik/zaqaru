@@ -54,6 +54,7 @@
 // Messages out: { type: "loaded", ... }  { type: "progress", ... }
 //               { type: "state", ... }   { type: "value", id, path, value | error }
 //               { type: "display", value }   live: the board's screen, a new frame of it
+//               { type: "news", value }   live: what a watch's phone has for its apps' JavaScript
 //               { type: "response", id, response }
 //               { type: "stream", id, data | ended }      what an open connection's guest wrote
 //               { type: "running", running }   another client started or paused the live run
@@ -128,6 +129,8 @@ function greet(client, attached) {
   try {
     const value = live.value("board/display/0");
     if (value?.pixels !== undefined) client.send({ type: "display", value });
+    const app = live.value("board/companion");
+    if (app) client.send({ type: "news", value: { news: [{ started: app.uuid }], app } });
   } catch {
     // No board, or one with no screen.
   }
@@ -481,6 +484,28 @@ function sendDisplay() {
   tell({ type: "display", value });
 }
 
+/// Live: what a watch's phone has for its apps' JavaScript halves, sent to
+/// the page, which runs them (see companion.js), as soon as there is any.
+/// The app is sent with the news of its starting.
+const NEWS_MS = 10;
+let newsTold = 0;
+let newsAt = 0;
+function sendNews() {
+  const now = performance.now();
+  if (!hasDisplay || now - newsAt < NEWS_MS) return;
+  newsAt = now;
+  let value;
+  try {
+    value = live.value(`board/news/${newsTold}`);
+  } catch {
+    return; // no board
+  }
+  if (!value?.news?.length) return;
+  newsTold = value.next;
+  if (value.news.some((news) => news.started)) value.app = live.value("board/companion");
+  tell({ type: "news", value });
+}
+
 function slice(by) {
   const began = performance.now();
   const turn = live.step(frontier + by);
@@ -496,6 +521,7 @@ function slice(by) {
   } else if (checkpointDue()) checkpoint();
   else if (boardCheckpointDue()) checkpoint(true);
   sendDisplay();
+  sendNews();
   return turn.kind;
 }
 

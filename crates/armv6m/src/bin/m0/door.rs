@@ -355,6 +355,13 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                     out.write_all(b"keys HEX: scan codes, for a board with a keyboard\n")?;
                 }
             }
+            // From an app's JavaScript half, which the page runs, to the app:
+            // quiet too, as what comes of it is told the page by the phone.
+            Some("message") if door.watch => {
+                if std::fs::write("/dev/board", format!("phone message {}\n", words[1..].join(" "))).is_err() {
+                    out.write_all(b"message UUID NUMBER HEX: a message for the app running, a dictionary\n")?;
+                }
+            }
             Some(verb @ ("speed" | "pause" | "resume" | "advance")) => {
                 let line = format!("{verb} {}\n", words[1..].join(" "));
                 if std::fs::write("/dev/board", line).is_err() {

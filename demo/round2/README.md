@@ -63,7 +63,8 @@ worked stays on it. `just dev pebble PATH` is the same on the emulator board.
 The phone finds the watch as it advertises, connects, pairs with it by
 comparing six digits, encrypts what they say, and speaks Pebble Protocol
 over the GATT service the watch looks for on one. It sets the time, sends
-notifications, sets the clock's style and installs apps, and does no more
+notifications, sets the clock's style, installs apps and runs their
+JavaScript (see [the other's README](../pebble/README.md)), and does no more
 of what the Pebble app does. The packets are modelled, not the radio waves:
 none is lost but by the phone being away.
 

@@ -40,6 +40,10 @@ debug *args:
 test-headless *args:
     sh scripts/test.sh headless "$@"
 
+# Put apps on a watch in headless Chrome, develop one, and run one with its JavaScript.
+test-watch *args:
+    sh scripts/test.sh watch "$@"
+
 # Switch between every built demo in headless Chrome, timing each switch.
 test-browser *args:
     sh scripts/test.sh browser "$@"
