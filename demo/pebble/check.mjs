@@ -19,7 +19,7 @@ if (!modulePath) {
   console.error("usage: node demo/pebble/check.mjs <pebble.wasm> [screens-prefix]");
   process.exit(2);
 }
-const { board, until, after, screen, fail, finish, said } = await wear(modulePath, prefix);
+const { board, wrongBy, until, after, screen, fail, finish, said } = await wear(modulePath, prefix);
 // As fast as the host can go: Pebble OS takes four seconds of its own time
 // to come up, most of it its file system's first look at its flash.
 await after("speed max", 0);
@@ -74,13 +74,11 @@ screen("charging");
 // it is shown — its clock stays UTC's — and the console, asked what the
 // firmware made of it and what is running.
 const from = said().length;
-await after("zone 330 Asia/Kolkata", 500);
-const offset = board().watch.wall - Date.now() / 1000;
-// The phone is done when the watch has its message; the firmware acts on it
-// when it gets to it.
-for (let asked = 0; asked < 8 && !/Region: Asia/.test(said().slice(from)); asked++) {
-  await after("pbl pebble time show", 250);
-}
+// The phone is done when the watch has its message, and the firmware acts
+// on it when it gets to it: within a second of its own.
+await after("zone 330 Asia/Kolkata", 1000);
+const offset = wrongBy();
+await after("pbl pebble time show", 250);
 await after("pbl pebble version", 0);
 // An app, installed by the phone: the watch starts it. The charger's
 // notice is put away first, which would lie over it.
@@ -95,7 +93,7 @@ const answered = said().slice(from);
 const last = board();
 if (!(litByShake > 0)) fail(`a shake did not light the backlight: ${litByShake}`);
 if (!(buzzesAfterNotification > buzzesBeforeNotification)) fail("a notification came and the motor never ran");
-if (!(Math.abs(offset) < 30)) fail(`set by its phone, the watch's clock is ${offset.toFixed(0)} s from UTC`);
+if (!(Math.abs(offset) < 30)) fail(`set by its phone, the watch's clock is ${offset.toFixed(0)} s from right`);
 if (!/the phone set the time, in Asia\/Kolkata \(UTC\+5:30\)/.test(answered)) fail(`\`zone\` did not say the phone set the time:\n${answered}`);
 if (!/Offset: 19800[\s\S]*Region: Asia\/Kolkata/.test(answered)) fail(`the firmware does not say it is in Asia/Kolkata:\n${answered}`);
 if (!/bench +the image's: Bench, \d+ bytes/.test(answered)) fail(`\`apps\` does not list the bench's app:\n${answered}`);

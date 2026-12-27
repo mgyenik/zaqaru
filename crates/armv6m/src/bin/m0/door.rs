@@ -421,7 +421,6 @@ fn frame_for(verb: &str, args: &[String]) -> Result<String, String> {
 /// One of a watch's commands that is more than a line for the board: what
 /// it did, or why it could not.
 fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
-    let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
     let pixel = |n: usize| args.get(n).and_then(|text| text.parse::<i32>().ok());
     match verb {
         "press" => {
@@ -431,14 +430,14 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
                 None => 100,
             };
             tell(&format!("button {name} down"))?;
-            wait(ms);
+            let_run(ms);
             tell(&format!("button {name} up"))?;
             Ok(format!("pressed {name} for {ms} ms"))
         }
         "tap" => {
             let (Some(x), Some(y)) = (pixel(0), pixel(1)) else { return Err("tap X Y: a pixel of the screen".into()) };
             tell(&format!("touch {x} {y}"))?;
-            wait(80);
+            let_run(80);
             tell("touch up")?;
             Ok(format!("tapped ({x}, {y})"))
         }
@@ -449,7 +448,7 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
             const STEPS: i32 = 12;
             for step in 0..=STEPS {
                 tell(&format!("touch {} {}", x1 + (x2 - x1) * step / STEPS, y1 + (y2 - y1) * step / STEPS))?;
-                wait(16);
+                let_run(16);
             }
             tell("touch up")?;
             Ok(format!("swiped from ({x1}, {y1}) to ({x2}, {y2})"))
@@ -521,6 +520,32 @@ fn round_2_command(verb: &str, args: &[String]) -> Result<String, String> {
         ("notify", words) => phone(&format!("phone notify {}", words.join(" ").replace(['\n', '\r'], " "))),
         ("alarm" | "pbl", _) => Err(format!("{verb}: a Round 2's shipped firmware has no console to type at{}", if verb == "alarm" { "; its Alarms app sets one" } else { "" })),
         _ => watch_command(verb, args),
+    }
+}
+
+/// How long the board has run, in milliseconds of its own time.
+fn board_ms(status: &str) -> Option<f64> {
+    let line = status.lines().find_map(|line| line.strip_prefix("time "))?;
+    line.split_whitespace().next()?.parse::<f64>().ok().map(|seconds| seconds * 1000.0)
+}
+
+/// Waits until the board has run `ms` more of its own milliseconds: a
+/// press or a swipe is that long to the watch, however slowly the host
+/// runs it. At least as many of this container's pass too, for a board run
+/// faster than it. One that stands still is not waited for.
+fn let_run(ms: u64) {
+    let sleep = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let now = || console_now().ok().and_then(|status| board_ms(&status));
+    let Some(from) = now() else { return sleep(ms) };
+    sleep(ms);
+    let (mut seen, mut still) = (from, 0);
+    while let Some(at) = now() {
+        still = if at > seen { 0 } else { still + 1 };
+        seen = at;
+        if at >= from + ms as f64 || still > 200 {
+            return;
+        }
+        sleep(5);
     }
 }
 
@@ -930,6 +955,13 @@ fn split(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{console_lines, frame_for, split};
+
+    #[test]
+    fn a_gesture_is_paced_by_the_time_the_board_says() {
+        let status = "state running\ntime 12.345678 s simulated, speed 1×, managing 0.250× the container's; nothing due\n";
+        assert_eq!(super::board_ms(status), Some(12345.678));
+        assert_eq!(super::board_ms("state running\n"), None);
+    }
 
     #[test]
     fn an_archive_says_its_board_in_app_toml() {

@@ -19,7 +19,7 @@ if (!modulePath) {
   console.error("usage: node demo/round2/check.mjs <round2.wasm> [screens-prefix]");
   process.exit(2);
 }
-const { board, until, after, screen, fail, finish, said } = await wear(modulePath, prefix);
+const { board, wrongBy, until, after, screen, fail, finish, said } = await wear(modulePath, prefix);
 const connected = () => board().watch.phone.connected;
 
 // The file system is made and the phone paired with already (build.sh).
@@ -30,17 +30,17 @@ await until("the watch to light its screen and find its phone", () => board().wa
 await after("speed 1", 2500);
 const first = screen("first");
 
-// Its zone and its clock's style, as its phone sets them: the hour on the
-// face is another for each.
+// Its zone, as its phone sets it: the hour hand is somewhere else. The
+// watchface looks at the time as each minute begins, and as it is come back
+// to, which is sooner.
 await after("zone 0 Etc/UTC", 1500);
 await after("press back", 1500);
-await after("hours 24", 1500);
 screen("watchface");
-await after("zone 330 Asia/Kolkata", 1500);
+await after("zone 330 Asia/Kolkata", 1000);
+const offset = wrongBy();
+await after("press select", 1500);
+await after("press back", 1500);
 screen("watchface-in-kolkata");
-await after("hours 12", 1500);
-screen("watchface-12h");
-const offset = board().watch.wall - Date.now() / 1000;
 
 // A finger: a tap opens the row under it, a drag upwards scrolls the menu
 // that opened, and a swipe to the right goes back, as the back button does.
@@ -66,6 +66,12 @@ const buzzesBeforeNotification = board().watch.buzzes;
 await after("notify Ada: The kettle is on", 2000);
 screen("notification");
 const buzzesAfterNotification = board().watch.buzzes;
+// The time is written on it, and on the next in the clock's other style.
+await after("press back", 1500);
+await after("hours 24", 500);
+await after("notify Ada: The kettle is on", 2000);
+screen("notification-24h");
+await after("hours 12", 500);
 await after("press back", 1500);
 await after("phone off", 0);
 await until("the watch to lose its phone", () => !connected());
@@ -89,7 +95,7 @@ const answered = said();
 if (!(litByShake > 0)) fail(`a shake did not light the backlight: ${litByShake}`);
 if (!(buzzesAfterNotification > buzzesBeforeNotification)) fail("a notification came and the motor never ran");
 if (!(buzzesAfterCharger > buzzesBeforeCharger)) fail("the charger went on and the motor never ran");
-if (!(Math.abs(offset) < 30)) fail(`set by its phone, the watch's clock is ${offset.toFixed(0)} s from UTC`);
+if (!(Math.abs(offset) < 30)) fail(`set by its phone, the watch's clock is ${offset.toFixed(0)} s from right`);
 if (!/the phone set the time, in Asia\/Kolkata \(UTC\+5:30\)/.test(answered)) fail("`zone` did not say the phone set the time");
 if (!/bench +the image's: Bench, \d+ bytes/.test(answered)) fail("`apps` does not list the bench's app");
 if (!/the phone installed Bench: \d+ bytes, in 2 parts/.test(answered)) fail("the app was not installed");

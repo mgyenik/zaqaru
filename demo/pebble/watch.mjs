@@ -11,6 +11,7 @@ import { Container, Edge, standardMounts, text } from "../../web/zaqaru.js";
 export async function wear(modulePath, prefix) {
   const module = await WebAssembly.compile(readFileSync(modulePath));
   const edge = new Edge([80]);
+  const powered = Date.now();
   const container = await Container.instantiate(module, standardMounts({ seed: null, edge }));
   container.step(0);
   let retired = 0;
@@ -35,6 +36,10 @@ export async function wear(modulePath, prefix) {
   };
   const board = () => container.value("board");
   const simulated = () => board().simulated_ms;
+  /// How far the watch's clock is from right, in seconds. It is right by the
+  /// time it was turned on, and how long it has run since: on a busy host
+  /// that is less than has passed.
+  const wrongBy = () => board().watch.wall - (powered + simulated()) / 1000;
   const type = (line) => door.send(new TextEncoder().encode(line + "\n"));
   /// Types a line and runs the watch on by so many of its own milliseconds.
   const after = async (line, ms) => {
@@ -86,7 +91,7 @@ export async function wear(modulePath, prefix) {
   };
 
   await until("the door's prompt", () => terminal.endsWith("$ "));
-  return { board, simulated, until, after, screen, screens, fail, finish, said: () => terminal };
+  return { board, wrongBy, until, after, screen, screens, fail, finish, said: () => terminal };
 }
 
 /// How much of a screen is the bench's app's own background, a blue
