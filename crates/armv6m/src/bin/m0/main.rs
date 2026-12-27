@@ -399,6 +399,11 @@ fn main() -> ExitCode {
                 println!("{:>10.3} ms  {e}", ms_at(machine.time));
             }
         }
+        if machine.phone().is_some_and(|phone| phone.phone.has_logged()) {
+            for line in machine.ask_phone(|phone, _| phone.phone.take_logged()).unwrap_or_default() {
+                println!("{:>10.3} ms  {line}", ms_at(machine.time));
+            }
+        }
         if let Some(status) = machine.phone().map(|phone| phone.status()).filter(|status| *status != phone_status) {
             println!("{:>10.3} ms  {}", ms_at(machine.time), status.trim_end().replace('\n', "\n               "));
             phone_status = status;

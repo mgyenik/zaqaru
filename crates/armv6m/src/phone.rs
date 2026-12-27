@@ -45,6 +45,9 @@ const GIVE_UP: u64 = 20 * PS;
 /// How long the watch has to answer a message that wants an answer.
 const ANSWER: u64 = 30 * PS;
 
+/// How many lines apps have logged are kept for whoever takes them.
+const LOGGED_KEPT: usize = 1000;
+
 /// Pebble Protocol's endpoints, of those a phone needs here.
 pub mod endpoint {
     pub const TIME: u16 = 0x000B;
@@ -55,6 +58,7 @@ pub mod endpoint {
     pub const BLOB_DB: u16 = 0xB1DB;
     pub const BLOB_DB_BACK: u16 = 0xB2DB;
     pub const MUSIC: u16 = 0x0020;
+    pub const APP_LOG: u16 = 0x07D6;
     pub const PUT_BYTES: u16 = 0xBEEF;
 }
 
@@ -355,6 +359,9 @@ pub struct Phone {
     /// Messages the watch sent that the phone has no answer to, by
     /// endpoint: how many.
     pub unanswered: BTreeMap<u16, u32>,
+    /// The lines apps have logged, not yet taken (see `take_logged`): only
+    /// over the air, as on a console the firmware writes them there itself.
+    logged: Vec<String>,
     pub frames_sent: u64,
     pub frames_resent: u64,
 }
@@ -454,6 +461,7 @@ impl Phone {
         self.stream.clear();
         self.stream_out.clear();
         self.introduce();
+        self.send(endpoint::APP_LOG, &[1]);
         // A phone sets the time of a watch it meets, if it knows its zone.
         if let (Some((utc, at)), Some((offset, zone))) = (self.clock, self.zone.clone()) {
             if !self.jobs.iter().any(|job| matches!(job, Job::Time { .. })) {
@@ -491,6 +499,16 @@ impl Phone {
         self.zone = Some((offset, zone.clone()));
         self.jobs.push_back(Job::Time { utc, at: now, offset, zone });
         self.work(now);
+    }
+
+    /// Whether apps have logged anything since it was last taken.
+    pub fn has_logged(&self) -> bool {
+        !self.logged.is_empty()
+    }
+
+    /// Takes the lines apps have logged.
+    pub fn take_logged(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.logged)
     }
 
     /// Sets the phone's own clock.
@@ -544,7 +562,7 @@ impl Phone {
         }
         if self.waiting.as_ref().is_some_and(|&(_, since)| now >= since + ANSWER) {
             self.waiting = None;
-            self.fail("the watch did not answer");
+            self.fail("the watch did not answer; its screen may say why");
         }
         self.work(now);
     }
@@ -729,6 +747,21 @@ impl Phone {
             // that there are no more: taken.
             (endpoint::BLOB_DB_BACK, [command @ (0x08 | 0x09 | 0x0A), low, high, ..]) => self.send(endpoint::BLOB_DB_BACK, &[command | 0x80, *low, *high, 1]),
             (endpoint::BLOB_DB_BACK, _) => {}
+            // The app's UUID; when, how bad, how long the text is, the line,
+            // and the file, its name ended by a zero if it is short.
+            (endpoint::APP_LOG, body) if body.len() >= 40 => {
+                let text = |bytes: &[u8]| String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or(&[])).trim_end().to_string();
+                let level = match body[20] {
+                    1 => "error",
+                    50 => "warning",
+                    100 => "info",
+                    _ => "debug",
+                };
+                let line = u16::from_be_bytes([body[22], body[23]]);
+                if self.logged.len() < LOGGED_KEPT {
+                    self.logged.push(format!("app {level} {}:{line}> {}", text(&body[24..40]), text(&body[40..])));
+                }
+            }
             _ => *self.unanswered.entry(endpoint).or_default() += 1,
         }
     }
@@ -1044,6 +1077,24 @@ mod tests {
             *byte = i as u8;
         }
         App::new(binary, Some(vec![7; 300]), None).unwrap()
+    }
+
+    #[test]
+    fn what_an_app_logs_is_a_line_with_where_it_was_said() {
+        let mut phone = Phone::default();
+        let mut body = vec![0xAB; 16];
+        body.extend(1_700_000_000u32.to_be_bytes());
+        body.extend([50, 5]);
+        body.extend(79u16.to_be_bytes());
+        body.extend(b"main.c\0\0\0\0\0\0\0\0\0\0");
+        body.extend(b"hello");
+        phone.received(endpoint::APP_LOG, &body, 0);
+        assert!(phone.has_logged());
+        assert_eq!(phone.take_logged(), ["app warning main.c:79> hello"]);
+        assert!(!phone.has_logged());
+        // One cut short of its text is not a line.
+        phone.received(endpoint::APP_LOG, &body[..39], 0);
+        assert!(!phone.has_logged());
     }
 
     #[test]

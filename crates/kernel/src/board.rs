@@ -1263,6 +1263,17 @@ impl Board {
             self.trace.drain(..self.trace.len() - TRACE_KEPT);
         }
         self.feel();
+        // What a Round 2's apps log reaches its phone, not a console: it is
+        // put where a console's text goes.
+        if self.machine.phone().is_some_and(|phone| phone.phone.has_logged()) {
+            for line in self.machine.ask_phone(|phone, _| phone.phone.take_logged()).unwrap_or_default() {
+                self.serial.extend(line.bytes().chain([b'\n']));
+                self.watch.console_lines += 1;
+            }
+            if self.serial.len() > 2 * SERIAL_KEPT {
+                self.serial.drain(..self.serial.len() - SERIAL_KEPT);
+            }
+        }
         let events: Vec<Event> = self.machine.events.drain(..).collect();
         for event in events {
             match event {
