@@ -123,7 +123,13 @@ try {
   }
   await new Promise((resolve) => setTimeout(resolve, 1500));
   await talk("keyup");
-  await until("the phone to have heard it", `!!window.zaqaruHeard`, 30)
+  // Twenty seconds of the watch's, which a busy computer takes longer over.
+  const clock = () => evaluate(`window.zaqaruDebug.read("board").then((b) => b.simulated_ms)`);
+  const heardBy = async () => {
+    for (const [from, began] = [await clock(), Date.now()]; !(await evaluate(`!!window.zaqaruHeard`)); await new Promise((resolve) => setTimeout(resolve, 200)))
+      if ((await clock()) > from + 20000 || Date.now() - began > 180000) throw Error("the phone has not heard it");
+  };
+  await heardBy()
     .catch(async (error) => { throw Error(`${error.message}; beside the watch: ${await evaluate(`document.querySelector(".watch-said").textContent`)}\n${JSON.stringify(await evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone)`))}`); });
   const heard = await evaluate(`Array.from(window.zaqaruHeard.sound)`);
   log(`the phone heard ${(heard.length / 16000).toFixed(1)} s`);

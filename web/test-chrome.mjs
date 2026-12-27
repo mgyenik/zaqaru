@@ -40,8 +40,16 @@ export async function browse(url, flags = []) {
   const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags, "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"] });
+  // A test that is stopped takes its browser with it: left, it runs a watch
+  // for ever.
+  const stopped = () => {
+    chrome.kill();
+    process.exit(1);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, stopped);
   let socket;
   const close = async () => {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(signal, stopped);
     socket?.close();
     chrome.kill();
     if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) await once(chrome, "exit").catch(() => {});
