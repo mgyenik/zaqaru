@@ -124,7 +124,8 @@ impl Ram {
     }
 
     /// The `len` bytes at `offset` written at `stamp` by `writer`.
-    fn mark(&mut self, offset: usize, len: usize, stamp: u64, writer: u32) {
+    #[inline(always)]
+    pub(crate) fn mark(&mut self, offset: usize, len: usize, stamp: u64, writer: u32) {
         if len == 0 {
             return;
         }
@@ -797,6 +798,17 @@ impl Soc {
             Soc::H7(_) => Stm32h7::impure(addr),
             Soc::Pebble(_) => Pebble::impure(addr),
             Soc::Sf32(_) => Sf32::impure(addr),
+        }
+    }
+
+    /// What bytes of the flash code runs from have been programmed or
+    /// erased since this was last asked, on the machines whose code is
+    /// kept decoded: the emulator's cannot be.
+    #[inline(always)]
+    pub fn take_reflashed(&mut self) -> Option<(usize, usize)> {
+        match self {
+            Soc::Sf32(soc) => soc.mpi[1].take_reflashed(),
+            _ => None,
         }
     }
 

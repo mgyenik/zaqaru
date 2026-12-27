@@ -103,10 +103,9 @@ impl Machine {
         if values.is_empty() {
             stacked = Some(StackFault::Overflow);
         }
-        // Only who is writing: `bus.now` is left as the last access left
-        // it, as it always was here, so what a frame stacked into a
-        // peripheral does is unchanged — and the frame's words are marked
-        // at that access's time, within an instruction of the entry.
+        // Now, and not when the last access was: a sprint does not say
+        // when that was (see `crate::sprint`).
+        self.bus.now = self.time;
         self.bus.writer = crate::bus::BY_EXCEPTION;
         for (i, &word) in values.iter().enumerate() {
             let addr = frame.wrapping_add(4 * i as u32);

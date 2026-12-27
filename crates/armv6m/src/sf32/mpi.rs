@@ -32,12 +32,25 @@ pub struct Mpi {
     chip: Chip,
 }
 
+impl Mpi {
+    /// The flash's bytes programmed or erased since this was last asked.
+    #[inline(always)]
+    pub fn take_reflashed(&mut self) -> Option<(usize, usize)> {
+        match &mut self.chip {
+            Chip::Nor(nor) => nor.reflashed.take(),
+            _ => None,
+        }
+    }
+}
+
 /// The flash chip.
 #[derive(Clone, Debug)]
 pub struct Nor {
     /// SR1 to SR3, without WIP and WEL.
     status: [u8; 3],
     enabled: bool,
+    /// What has been programmed or erased, from and to, since anyone asked.
+    reflashed: Option<(usize, usize)>,
     four_byte: bool,
     asleep: bool,
     reset_armed: bool,
@@ -70,6 +83,7 @@ impl Default for Nor {
         Nor {
             status: [0, QE | 1 << 3, 0],
             enabled: false,
+            reflashed: None,
             four_byte: false,
             asleep: false,
             reset_armed: false,
@@ -129,6 +143,11 @@ impl Nor {
         self.status[1] >> (3 + at / SECURITY) & 1 != 0
     }
 
+    fn touched(&mut self, from: usize, len: usize) {
+        let (a, b) = self.reflashed.unwrap_or((from, from + len));
+        self.reflashed = Some((a.min(from), b.max(from + len)));
+    }
+
     /// Any other: `data` is what came with it.
     fn write(&mut self, op: u8, address: u32, data: &[u8], flash: &mut [u8]) {
         if self.asleep && op != 0xAB && op != 0x99 {
@@ -144,8 +163,8 @@ impl Nor {
             0xB7 => self.four_byte = true,
             0xE9 => self.four_byte = false,
             0x99 if reset => {
-                let (status, security, now) = (self.status, std::mem::take(&mut self.security), self.now);
-                *self = Nor { status, security, now, ..Nor::default() };
+                let (status, security, now, reflashed) = (self.status, std::mem::take(&mut self.security), self.now, self.reflashed);
+                *self = Nor { status, security, now, reflashed, ..Nor::default() };
             }
             0xB9 => self.asleep = true,
             0xAB => self.asleep = false,
@@ -174,20 +193,24 @@ impl Nor {
                 for (i, &byte) in data.iter().enumerate() {
                     flash[page + (address as usize + i & 0xFF)] &= byte;
                 }
+                self.touched(page, 0x100);
                 self.begin(250 * US);
             }
             0x20 | 0x21 => {
                 let at = address as usize % flash.len() & !0xFFF;
                 flash[at..at + 0x1000].fill(0xFF);
+                self.touched(at, 0x1000);
                 self.begin(50 * MS);
             }
             0xD8 | 0xDC => {
                 let at = address as usize % flash.len() & !0xFFFF;
                 flash[at..at + 0x1_0000].fill(0xFF);
+                self.touched(at, 0x1_0000);
                 self.begin(150 * MS);
             }
             0xC7 | 0x60 => {
                 flash.fill(0xFF);
+                self.touched(0, flash.len());
                 self.begin(80_000 * MS);
             }
             0x42 | 0x44 => {
@@ -344,5 +367,46 @@ impl Mpi {
             }
         }
         self.sr |= SR_TCF;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{SRAM_BASE, Soc};
+    use crate::part::SF32LB52J;
+    use crate::state::Cpu;
+    use crate::{Machine, sf32::FLASH_BASE};
+
+    /// Code is kept decoded (see `crate::sprint`), and flash that is
+    /// erased and programmed under it is decoded again.
+    #[test]
+    fn code_programmed_over_code_is_what_runs() {
+        const AT: usize = 0x2_0000;
+        let mut image = vec![0xFF; 0x4_0000];
+        for vectors in [0, AT] {
+            image[vectors..vectors + 4].copy_from_slice(&(SRAM_BASE + 0x1000).to_le_bytes());
+            image[vectors + 4..vectors + 8].copy_from_slice(&(FLASH_BASE + 0x101).to_le_bytes());
+        }
+        // movs r0, #1; b .
+        image[AT + 0x100..AT + 0x104].copy_from_slice(&[0x01, 0x20, 0xFE, 0xE7]);
+        let mut m = Machine::new(SF32LB52J, &image).unwrap();
+        let run = |m: &mut Machine| {
+            m.cpu = Cpu { pc: FLASH_BASE + AT as u32 + 0x100, t: true, msp: SRAM_BASE + 0x1000, ..Cpu::default() };
+            m.run_until(u64::MAX, 3);
+            m.cpu.r[0]
+        };
+        assert_eq!(run(&mut m), 1);
+        assert!(m.sprinted >= 3, "it ran in the fast lane");
+        let mut write = |op: u8, data: &[u8]| {
+            let Soc::Sf32(soc) = &mut m.bus.soc else { unreachable!() };
+            let Chip::Nor(nor) = &mut soc.mpi[1].chip else { unreachable!() };
+            nor.busy = None;
+            nor.write(0x06, 0, &[], &mut m.bus.flash);
+            nor.write(op, AT as u32 + 0x100, data, &mut m.bus.flash);
+        };
+        write(0x20, &[]);
+        write(0x02, &[0x02, 0x20, 0xFE, 0xE7]); // movs r0, #2
+        assert_eq!(run(&mut m), 2);
     }
 }

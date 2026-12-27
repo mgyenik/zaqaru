@@ -68,6 +68,7 @@ pub mod phone;
 pub mod provenance;
 pub mod quadspi;
 pub mod scs;
+mod sprint;
 pub mod sf32;
 pub mod spi_h7;
 pub mod state;
@@ -276,6 +277,12 @@ pub struct Machine {
     /// — and a kernel's working set is a few dozen granules, which turns
     /// eight region comparisons per access into one.
     granted: Box<[[Grant; GRANTS]; 3]>,
+    /// Flash decoded, for [`Machine::sprint`]; how many instructions that
+    /// has run; and whether it is not to, so that the two ways of running
+    /// one can be compared.
+    decoded: Box<sprint::Decoded>,
+    pub sprinted: u64,
+    pub stepwise: bool,
 }
 
 /// The machine at a loop's head, the last time a backward branch went
@@ -365,6 +372,9 @@ impl Machine {
             ticked_at: 0,
             tick_due: u64::MAX,
             granted: Box::new([[Grant::NONE; GRANTS]; 3]),
+            decoded: Box::default(),
+            sprinted: 0,
+            stepwise: false,
         };
         machine.bus.scs.irq_lines = match part.family {
             part::Family::G0 => 32,
@@ -609,6 +619,15 @@ impl Machine {
                 return Outcome::Stopped { pc: self.cpu.pc };
             }
             self.skip_breakpoint = None;
+
+            match self.sprint(until, last) {
+                sprint::Sprint::Slow => {}
+                sprint::Sprint::Look => continue,
+                sprint::Sprint::Looped(head, branch) => {
+                    self.spin(head, branch, until, last);
+                    continue;
+                }
+            }
 
             let flow = if self.cpu.t { self.execute() } else { Err(Fault::InvState) };
             match flow {
