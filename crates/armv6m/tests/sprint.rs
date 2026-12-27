@@ -100,9 +100,15 @@ fn memory(fast: &Machine, slow: &Machine) -> Result<(), String> {
         if let Some(at) = a.bytes.iter().zip(&b.bytes).position(|(a, b)| a != b) {
             return Err(format!("0x{:08x} is {:02x}, and stepwise {:02x}", a.base + at as u32, a.bytes[at], b.bytes[at]));
         }
-        if let Some(at) = a.marks.iter().zip(&b.marks).position(|(a, b)| a != b) {
-            return Err(format!("0x{:08x} is marked {:x?}, and stepwise {:x?}", a.base + 4 * at as u32, a.marks[at], b.marks[at]));
-        }
+    }
+    // Who wrote what, of all of them.
+    let marks = |m: &Machine| -> Vec<_> {
+        let written = m.bus.written_since(0, 4).into_iter();
+        written.map(|(ram, word, _)| (m.bus.rams[ram].base + 4 * word, m.bus.rams[ram].marks.get(word as usize))).collect()
+    };
+    let (a, b) = (marks(fast), marks(slow));
+    if let Some(at) = (0..a.len().max(b.len())).find(|&at| a.get(at) != b.get(at)) {
+        return Err(format!("marked {:x?}, and stepwise {:x?}", a.get(at), b.get(at)));
     }
     Ok(())
 }

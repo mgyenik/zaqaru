@@ -153,24 +153,50 @@ fn part_of_a_ram_stops_at_its_end_however_long_it_is_asked_for() {
 }
 
 #[test]
-fn a_watch_s_framebuffer_says_who_drew_what_its_panel_shows_and_its_psram_nothing() {
-    use armv6m::pebble::{FRAMEBUFFER_BASE, FRAMEBUFFER_MARKED, PSRAM_BASE};
-    let mut image = vec![0u8; 0x200];
-    image[0..4].copy_from_slice(&(SRAM_BASE + 0x2000).to_le_bytes());
-    image[4..8].copy_from_slice(&0x101u32.to_le_bytes());
-    let mut m = Machine::from_image(armv6m::part::PEBBLE, &image).unwrap();
-    // A pixel of the last row a Round 2 shows; a word past what is marked;
-    // and the heap.
-    let pixel = FRAMEBUFFER_BASE + 259 * 260 + 259;
-    let past = FRAMEBUFFER_BASE + FRAMEBUFFER_MARKED as u32;
-    for at in [pixel, past, past - 2, PSRAM_BASE + 0x100] {
-        assert!(m.debug_write(at, &[1, 2, 3, 4]));
+fn all_of_a_watch_s_ram_says_who_wrote_it() {
+    for part in [armv6m::part::PEBBLE, armv6m::part::SF32LB52J] {
+        let mut m = Machine::new(part, &[]).unwrap();
+        let ends: Vec<(u32, u32)> = m.bus.rams.iter().map(|ram| (ram.base, ram.base + ram.bytes.len() as u32 - 4)).collect();
+        assert!(ends.iter().any(|(first, last)| last - first > 1 << 23), "its PSRAM among them");
+        for (ram, (first, last)) in ends.into_iter().enumerate() {
+            let middle = first + ((last - first) / 2 & !3);
+            for at in [first, middle, last] {
+                assert_eq!(m.bus.last_write(at), None, "{at:#x}");
+                assert!(m.debug_write(at, &[1, 2, 3, 4]));
+                assert_eq!(m.bus.last_write(at).map(|mark| mark.writer), Some(BY_PROBE), "{at:#x}");
+            }
+            let cells: Vec<u32> = m.bus.written_since(0, 1024).into_iter().filter(|cell| cell.0 == ram).map(|cell| cell.1).collect();
+            assert_eq!(cells, [0, (middle - first) / 1024, (last - first) / 1024]);
+        }
     }
-    assert_eq!(m.bus.last_write(pixel).map(|mark| mark.writer), Some(BY_PROBE));
-    assert_eq!(m.bus.last_write(past - 2).map(|mark| mark.writer), Some(BY_PROBE), "a write across the end marks what is marked");
-    assert_eq!(m.bus.last_write(past), None);
-    assert_eq!(m.bus.last_write(PSRAM_BASE + 0x100), None);
-    assert_eq!(m.bus.read(past, 4), Ok(0x0403_0403), "though both were written");
+}
+
+#[test]
+fn cells_of_any_size_from_anywhere_are_what_their_words_say() {
+    let mut m = storing();
+    // Written at different times, on both sides of where pages of marks meet.
+    for (n, offset) in [0x3F8, 0x3FC, 0x400, 0x7FC, 0x800, 0x1404, 0x17FC].into_iter().enumerate() {
+        m.time = 1_000_000 * (10 + n as u64);
+        assert!(m.debug_write(SRAM_BASE + offset, &[1, 2, 3, 4]));
+    }
+    let length = 0x1800;
+    for from in [0, 4, 0x3FC, 0x400, 0x404] {
+        for cell in [4, 16, 256, 1024, 4096] {
+            for since in [0, 12, 14, 16, 99] {
+                let mut expected: Vec<(u32, u64)> = Vec::new();
+                for at in (from..length).step_by(4) {
+                    let Some(mark) = m.bus.last_write(SRAM_BASE + at) else { continue };
+                    let n = (at - from) / cell;
+                    match expected.last_mut() {
+                        Some(last) if last.0 == n => last.1 = last.1.max(mark.stamp),
+                        _ => expected.push((n, mark.stamp)),
+                    }
+                }
+                expected.retain(|&(_, stamp)| stamp >= since);
+                assert_eq!(m.bus.written_in(since, cell, SRAM_BASE + from, length - from), Some(expected), "from {from:#x}, {cell} a cell, since {since}");
+            }
+        }
+    }
 }
 
 #[test]

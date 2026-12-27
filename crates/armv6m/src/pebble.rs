@@ -76,10 +76,6 @@ pub const PSRAM_BASE: u32 = 0x6000_0000;
 pub const PSRAM_SIZE: usize = 16 * 1024 * 1024;
 pub const FRAMEBUFFER_BASE: u32 = 0x5000_0000;
 pub const FRAMEBUFFER_SIZE: usize = 4 * 1024 * 1024;
-/// How much of the framebuffer says who wrote each of its words: twice
-/// what a Round 2's panel shows, 260 rows of 260 bytes, so that a pixel of
-/// the screen can be asked where it came from.
-pub const FRAMEBUFFER_MARKED: usize = 128 * 1024;
 pub const EXTFLASH_BASE: u32 = 0x1000_0000;
 pub const EXTFLASH_SIZE: usize = 32 * 1024 * 1024;
 

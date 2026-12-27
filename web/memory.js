@@ -720,7 +720,7 @@ export class MemoryView {
     if (box.childElementCount !== pictures.length || box.zoomed !== zoomed) {
       box.zoomed = zoomed;
       box.innerHTML = pictures
-        .map((p, n) => `<figure class="mem-ram"><figcaption>${zoomed ? "" : `<b>${this.escape(p.name)}</b> <span class="dim">${size(p.length)} · 0x${p.base.toString(16).padStart(8, "0")}</span>`}</figcaption><div class="mem-frame"><canvas data-picture="${n}"></canvas><div class="mem-run"></div><div class="mem-drag"></div></div></figure>`)
+        .map((p, n) => `<figure class="mem-ram"><figcaption>${zoomed ? "" : `<b>${this.escape(p.name)}</b> <span class="dim">${size(p.length)} · 0x${p.base.toString(16).padStart(8, "0")}</span> <span class="dim mem-untouched"></span>`}</figcaption><div class="mem-frame"><canvas data-picture="${n}"></canvas><div class="mem-run"></div><div class="mem-drag"></div></div></figure>`)
         .join("");
       for (const canvas of box.querySelectorAll("canvas")) this.equip(canvas);
     }
@@ -730,6 +730,9 @@ export class MemoryView {
       const wide = Math.min(1200, (box.clientWidth || 900) - 4);
       return Math.max(1, Math.min(wide / p.rect.w, 600 / p.rect.h));
     };
+    // A blank picture says why it is: a part has memory its software may
+    // have no use for.
+    if (!zoomed) box.querySelectorAll(".mem-untouched").forEach((said, n) => set(said, pictures[n].stamps.some((stamp) => stamp) ? "" : "· nothing has written to it"));
     pictures.forEach((p, n) => this.paint(box.querySelector(`canvas[data-picture="${n}"]`), p, fit(p)));
   }
 

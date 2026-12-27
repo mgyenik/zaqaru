@@ -71,7 +71,7 @@ pub struct Ram {
     /// [`Bus::write`] and the DMA, which keep it, and not otherwise —
     /// what changes `bytes` directly, as a test setting up memory does,
     /// leaves no mark.
-    pub marks: Vec<Mark>,
+    pub marks: Marks,
 }
 
 /// When a word of RAM was last written, and what wrote it.
@@ -105,22 +105,7 @@ pub fn write_stamp(now: u64) -> u64 {
 
 impl Ram {
     pub fn new(base: u32, size: usize) -> Ram {
-        let words = size.div_ceil(4);
-        Ram { base, bytes: vec![0; size], marks: vec![Mark::default(); words] }
-    }
-
-    /// A RAM that keeps no marks: megabytes of it, where four times as
-    /// much again to say who wrote each word is more than the answer is
-    /// worth.
-    pub fn unmarked(base: u32, size: usize) -> Ram {
-        Ram { base, bytes: vec![0; size], marks: Vec::new() }
-    }
-
-    /// A RAM that keeps marks for its first `marked` bytes and none past
-    /// them: a region megabytes long of which software uses the start, as
-    /// a panel's framebuffer is.
-    pub fn marked_to(base: u32, size: usize, marked: usize) -> Ram {
-        Ram { base, bytes: vec![0; size], marks: vec![Mark::default(); marked.min(size).div_ceil(4)] }
+        Ram { base, bytes: vec![0; size], marks: Marks::new(size) }
     }
 
     /// The `len` bytes at `offset` written at `stamp` by `writer`.
@@ -130,11 +115,88 @@ impl Ram {
             return;
         }
         for word in offset / 4..=(offset + len - 1) / 4 {
-            // Past the marks, or with none, a write leaves none.
-            let Some(mark) = self.marks.get_mut(word) else { return };
-            let run = if mark.stamp != 0 && mark.writer == writer { mark.run.saturating_add(u32::try_from(stamp - mark.stamp).unwrap_or(u32::MAX)) } else { 0 };
-            *mark = Mark { stamp, writer, run };
+            self.marks.mark(word, stamp, writer);
         }
+    }
+}
+
+/// A [`Mark`] for each word of a RAM, kept a page at a time from the first
+/// write to it: megabytes of RAM take four times as much again to say who
+/// wrote each word, and most of it is never written.
+#[derive(Clone, Debug)]
+pub struct Marks {
+    pages: Vec<Option<Box<Page>>>,
+}
+
+/// The words of RAM whose marks are kept together: a kilobyte of it.
+const PAGE_WORDS: usize = 256;
+
+#[derive(Clone, Debug)]
+struct Page {
+    /// The latest stamp in it.
+    latest: u64,
+    marks: [Mark; PAGE_WORDS],
+}
+
+impl Marks {
+    fn new(size: usize) -> Marks {
+        Marks { pages: vec![None; size.div_ceil(4 * PAGE_WORDS)] }
+    }
+
+    /// The mark of the word numbered `word`: the default, if there is none.
+    pub fn get(&self, word: usize) -> Mark {
+        self.pages.get(word / PAGE_WORDS).and_then(Option::as_ref).map_or(Mark::default(), |page| page.marks[word % PAGE_WORDS])
+    }
+
+    #[inline(always)]
+    fn mark(&mut self, word: usize, stamp: u64, writer: u32) {
+        let Some(page) = self.pages.get_mut(word / PAGE_WORDS) else { return };
+        let page = match page {
+            Some(page) => page,
+            None => Self::begin(page),
+        };
+        let mark = &mut page.marks[word % PAGE_WORDS];
+        let run = if mark.stamp != 0 && mark.writer == writer { mark.run.saturating_add(u32::try_from(stamp - mark.stamp).unwrap_or(u32::MAX)) } else { 0 };
+        *mark = Mark { stamp, writer, run };
+        page.latest = stamp;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begin(page: &mut Option<Box<Page>>) -> &mut Page {
+        page.insert(Box::new(Page { latest: 0, marks: [Mark::default(); PAGE_WORDS] }))
+    }
+
+    /// The cells of `cell` bytes of the words `from..to`, numbered from
+    /// `from`, written at or after the stamp `since`, and when each last
+    /// was. Pages written before then are passed over whole.
+    fn cells(&self, from: usize, to: usize, cell: u32, since: u64) -> Vec<(u32, u64)> {
+        let words = (cell / 4).max(1) as usize;
+        let to = to.min(self.pages.len() * PAGE_WORDS);
+        let mut out: Vec<(u32, u64)> = Vec::new();
+        let mut note = |word: usize, stamp: u64| {
+            if stamp < since || stamp == 0 {
+                return;
+            }
+            let n = ((word - from) / words) as u32;
+            match out.last_mut() {
+                Some((last, latest)) if *last == n => *latest = stamp.max(*latest),
+                _ => out.push((n, stamp)),
+            }
+        };
+        for number in from / PAGE_WORDS..to.div_ceil(PAGE_WORDS) {
+            let Some(page) = self.pages[number].as_ref().filter(|page| page.latest >= since) else { continue };
+            let start = number * PAGE_WORDS;
+            let (first, end) = (start.max(from), (start + PAGE_WORDS).min(to));
+            if end - first == PAGE_WORDS && (first - from) / words == (end - 1 - from) / words {
+                note(first, page.latest);
+                continue;
+            }
+            for word in first..end {
+                note(word, page.marks[word - start].stamp);
+            }
+        }
+        out
     }
 }
 
@@ -354,9 +416,7 @@ impl Bus {
                     stamped: 0,
                 }
             }
-            // Flash at zero, and no system memory. The SRAM says who wrote
-            // each of its words, and so does the part of the framebuffer
-            // a panel shows; the PSRAM, sixteen megabytes, does not.
+            // Flash at zero, and no system memory.
             Family::Pebble => Bus {
                 flash,
                 flash_base: 0,
@@ -365,8 +425,8 @@ impl Bus {
                 system_base: 0,
                 rams: vec![
                     Ram::new(SRAM_BASE, part.sram),
-                    Ram::unmarked(pebble::PSRAM_BASE, pebble::PSRAM_SIZE),
-                    Ram::marked_to(pebble::FRAMEBUFFER_BASE, pebble::FRAMEBUFFER_SIZE, pebble::FRAMEBUFFER_MARKED),
+                    Ram::new(pebble::PSRAM_BASE, pebble::PSRAM_SIZE),
+                    Ram::new(pebble::FRAMEBUFFER_BASE, pebble::FRAMEBUFFER_SIZE),
                 ],
                 scs: Scs::default(),
                 soc: Soc::Pebble(Box::default()),
@@ -377,8 +437,7 @@ impl Bus {
                 stamp: 1,
                 stamped: 0,
             },
-            // All its flash is on the outside, as is most of its RAM: the
-            // PSRAM keeps no marks, as the emulator machine's does not.
+            // All its flash is on the outside, as is most of its RAM.
             Family::Sf32 => Bus {
                 flash,
                 flash_base: sf32::FLASH_BASE,
@@ -387,7 +446,7 @@ impl Bus {
                 system_base: 0,
                 rams: vec![
                     Ram::new(SRAM_BASE, part.sram),
-                    Ram::unmarked(sf32::PSRAM_BASE, sf32::PSRAM_SIZE),
+                    Ram::new(sf32::PSRAM_BASE, sf32::PSRAM_SIZE),
                     Ram::new(sf32::LPSYS_SRAM_BASE, sf32::LPSYS_SRAM_SIZE),
                 ],
                 scs: Scs::default(),
@@ -414,7 +473,7 @@ impl Bus {
     /// if it is not RAM or was never written.
     pub fn last_write(&self, addr: u32) -> Option<Mark> {
         let (i, offset) = self.ram_at(addr)?;
-        let mark = *self.rams[i].marks.get(offset / 4)?;
+        let mark = self.rams[i].marks.get(offset / 4);
         (mark.stamp != 0).then_some(mark)
     }
 
@@ -427,11 +486,7 @@ impl Bus {
     pub fn written_since(&self, since: u64, cell: u32) -> Vec<(usize, u32, u64)> {
         let mut out = Vec::new();
         for (i, ram) in self.rams.iter().enumerate() {
-            for (n, last) in Self::cells(&ram.marks, cell) {
-                if last >= since && last != 0 {
-                    out.push((i, n, last));
-                }
-            }
+            out.extend(ram.marks.cells(0, ram.bytes.len().div_ceil(4), cell, since).into_iter().map(|(n, last)| (i, n, last)));
         }
         out
     }
@@ -442,17 +497,9 @@ impl Bus {
     /// `base`, and when it was last written. `None` if `base` is not RAM.
     pub fn written_in(&self, since: u64, cell: u32, base: u32, length: u32) -> Option<Vec<(u32, u64)>> {
         let (i, offset) = self.ram_at(base)?;
-        let marks = &self.rams[i].marks;
-        let from = (offset / 4).min(marks.len());
-        let to = (offset as u64 + length as u64).div_ceil(4).min(marks.len() as u64) as usize;
-        Some(Self::cells(&marks[from..to.max(from)], cell).filter(|&(_, last)| last >= since && last != 0).collect())
-    }
-
-    /// Each cell of `cell` bytes of `marks`: its number, and the last
-    /// stamp in it.
-    fn cells(marks: &[Mark], cell: u32) -> impl Iterator<Item = (u32, u64)> + '_ {
-        let words = (cell / 4).max(1) as usize;
-        marks.chunks(words).enumerate().map(|(n, marks)| (n as u32, marks.iter().map(|m| m.stamp).max().unwrap_or(0)))
+        let ram = &self.rams[i];
+        let to = (offset as u64 + u64::from(length)).min(ram.bytes.len() as u64).div_ceil(4) as usize;
+        Some(ram.marks.cells(offset / 4, to, cell, since))
     }
 
     /// [`write_stamp`] of the time it is.
