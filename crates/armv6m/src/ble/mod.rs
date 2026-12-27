@@ -200,6 +200,7 @@ impl Central {
                 let (from, text) = said.split_once(": ").unwrap_or((said, ""));
                 self.phone.notify(from, text, now);
             }
+            _ if Phone::lives(words) => return self.phone.live(words, now),
             _ => return Err(format!("phone `{}`: expected `pair`, `forget`, `on`, `off`, `away`, `near`, `notify FROM: TEXT`, `hours 12|24`, `zone MINUTES [NAME]` or `install PATH`", words.trim())),
         }
         Ok(())

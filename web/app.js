@@ -1045,7 +1045,7 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), worn: takeLiveApp });
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), phone: (line) => installer.ask(line), worn: takeLiveApp });
   const companion = document.createElement("div");
   companion.className = "companion";
   companion.hidden = true;

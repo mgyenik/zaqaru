@@ -45,6 +45,12 @@ tools do to this board (`crates/armv6m/src/phone.rs`).
   `gabbro`, or for `chalk`, the first Pebble Round, which its firmware
   scales; the door says which platforms a `.pbw` was built for if neither.
 
+- **Its phone.** It plays music, which the watch's Music app shows and
+  works; gets calls, which the watch answers or declines; and sends the
+  weather and the calendar's events, with their reminders. There is a button
+  for some of it below the watch, and more to type: `music Ada - Tea`, `call
+  Ada, 555 0199`, `weather Paris: 18 rain 21 12`, `event 15 30 Standup @ the
+  kitchen`. `open` and `remove` are for apps it has installed.
 - **JavaScript.** An app's other half (PebbleKit JS) runs in the page while
   the watch runs the app: `Pebble.sendAppMessage` and `appmessage`, both ways;
   `localStorage`, kept from one time to the next; location, if the browser is

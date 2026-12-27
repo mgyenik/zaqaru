@@ -14,6 +14,8 @@ test("the door's answer is its last line before it prompts again", () => {
   assert.equal(answerOf(BANNER), null);
   assert.equal(answerOf(`${BANNER}uploaded face.pbw, 9 bytes\n`), null);
   assert.deepEqual(answerOf(`${BANNER}uploaded face.pbw, 9 bytes\nthe phone installed face: 9 bytes, in 2 parts\n$ `), { ok: true, text: "the phone installed face: 9 bytes, in 2 parts" });
+  assert.ok(answerOf(`${BANNER}the phone rings: a call from Ada\n$ `).ok);
+  assert.ok(!answerOf(`${BANNER}the phone could not install face: why\n$ `).ok);
   assert.deepEqual(answerOf(`${BANNER}uploaded face.pbw, 9 bytes\ninstall: face.pbw: not a zip\n$ `), { ok: false, text: "install: face.pbw: not a zip" });
 });
 

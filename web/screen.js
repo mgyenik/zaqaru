@@ -65,6 +65,18 @@ const WATCH_KEYS = {
 };
 /// How bright a watch's picture is with its backlight off, of 255.
 const BACKLIGHT_OFF = 180;
+/// What the watch's phone is asked for with a button: more, and in other
+/// words, is typed at the door (`help`).
+const PHONE = [
+  ["Notify", "notify Ada: The kettle is on"],
+  ["Call", "call Ada Lovelace, 555 0199"],
+  ["End call", "call end"],
+  ["Music", "music on"],
+  ["Pause", "music pause"],
+  ["Next", "music next"],
+  ["Weather", "weather Paris: 18 rain 21 12 sun 25 14"],
+  ["Event", "event 15 30 Tea @ the kitchen"],
+];
 /// How often a finger's moving is sent, at most.
 const TOUCH_MS = 16;
 
@@ -82,9 +94,11 @@ export class ScreenView {
   /// whether the page is following the live run, whose frames are sent.
   /// `ask(x, y)`, if given, is asked where a pixel came from: an
   /// Alt-click on the screen. `install(file)` puts an app on a watch, and
-  /// resolves to what came of it. `worn()` is called once the board turns
+  /// resolves to what came of it, and `phone(line)` asks its phone for
+  /// something, the same. `worn()` is called once the board turns
   /// out to be a watch.
-  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null, worn = () => {} }) {
+  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null, phone = null, worn = () => {} }) {
+    this.phone = phone;
     this.install = install;
     this.worn = worn;
     this.zone = zone;
@@ -210,6 +224,18 @@ export class ScreenView {
       frame.insertAdjacentHTML("afterend", `<div class="watch-apps"><button type="button">Install app…</button><input type="file" accept=".pbw" multiple hidden>
         <span class="watch-said" role="status">a .pbw, or drop one on the watch</span></div>`);
       const row = frame.nextElementSibling;
+      if (this.phone) {
+        row.insertAdjacentHTML("afterend", `<div class="watch-phone" role="group" aria-label="the watch's phone"><span class="dim">phone:</span>
+          ${PHONE.map(([name], n) => `<button type="button" data-n="${n}">${name}</button>`).join("")}</div>`);
+        const buttons = row.nextElementSibling;
+        buttons.onclick = async (event) => {
+          const entry = PHONE[event.target.dataset?.n];
+          if (!entry) return;
+          this.say("asking the phone…", "busy");
+          const { ok, text } = await this.phone(entry[1]);
+          this.say(text, ok ? "ok" : "failed");
+        };
+      }
       const [button, input] = [row.querySelector("button"), row.querySelector("input")];
       this.said = row.querySelector(".watch-said");
       button.onclick = () => input.click();

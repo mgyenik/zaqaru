@@ -45,6 +45,8 @@ const GIVE_UP: u64 = 20 * PS;
 /// How long the watch has to answer a message that wants an answer.
 const ANSWER: u64 = 30 * PS;
 
+mod life;
+
 /// How many lines apps have logged are kept for whoever takes them.
 const LOGGED_KEPT: usize = 1000;
 
@@ -58,6 +60,7 @@ pub mod endpoint {
     pub const BLOB_DB: u16 = 0xB1DB;
     pub const BLOB_DB_BACK: u16 = 0xB2DB;
     pub const MUSIC: u16 = 0x0020;
+    pub const PHONE: u16 = 0x0021;
     pub const APP_MESSAGE: u16 = 0x0030;
     pub const APP_LOG: u16 = 0x07D6;
     pub const PUT_BYTES: u16 = 0xBEEF;
@@ -285,6 +288,10 @@ enum Job {
     Notify { title: String, body: String },
     /// A setting of the watch's, by its key.
     Setting { key: &'static str, value: Vec<u8>, told: String },
+    /// A record of one of its databases, put there or, with no value, taken
+    /// out: what that is to do, for if it fails, and what is said when it is
+    /// done, if anything.
+    Record { database: u8, key: Vec<u8>, value: Option<Vec<u8>>, what: String, told: String },
 }
 
 /// How far an install has got: what the watch is being waited on for.
@@ -401,6 +408,8 @@ pub struct Phone {
     news_ever: u64,
     /// Messages sent to the app and not answered: their numbers, and when.
     messages: Vec<(u8, u64)>,
+    /// The music, the calls and the rest that goes on on it.
+    life: life::Life,
     pub frames_sent: u64,
     pub frames_resent: u64,
 }
@@ -670,7 +679,7 @@ impl Phone {
         };
         let answer = self.waiting.as_ref().map(|&(_, since)| since + ANSWER);
         let message = self.messages.first().map(|&(_, at)| at + ANSWER);
-        [resend, open, answer, message].into_iter().flatten().min()
+        [resend, open, answer, message, self.life_due()].into_iter().flatten().min()
     }
 
     /// Time passing: frames not acknowledged are sent again, a session not
@@ -691,6 +700,7 @@ impl Phone {
             self.fail("the watch did not answer; its screen may say why");
         }
         self.unanswered_messages(|at| now >= at + ANSWER);
+        self.life_tick(now);
         self.work(now);
     }
 
@@ -715,6 +725,7 @@ impl Phone {
             Some(Job::Time { .. }) => self.outcome(format!("could not set the time: {why}")),
             Some(Job::Notify { title, .. }) => self.outcome(format!("could not pass on the notification from {title}: {why}")),
             Some(Job::Setting { key, .. }) => self.outcome(format!("could not change the setting {key}: {why}")),
+            Some(Job::Record { what, .. }) => self.outcome(format!("could not {what}: {why}")),
             None => {}
         }
     }
@@ -822,6 +833,16 @@ impl Phone {
                     if *status != 1 {
                         return self.fail(&format!("the watch's database refused it ({status})"));
                     }
+                    if let Some(Job::Record { database, key, value, told, .. }) = self.jobs.front().cloned() {
+                        self.jobs.pop_front();
+                        if database == DATABASE_APPS && value.is_none() {
+                            self.installed.retain(|app| app.uuid[..] != key[..]);
+                        }
+                        if !told.is_empty() {
+                            self.outcome(told);
+                        }
+                        return;
+                    }
                     let done = match self.jobs.front() {
                         Some(Job::Notify { title, .. }) => format!("passed on the notification from {title}"),
                         Some(Job::Setting { told, .. }) => told.clone(),
@@ -892,10 +913,11 @@ impl Phone {
                     self.tell(News::Answered { id: *id, taken: *answer == 0xFF });
                 }
             }
+            (endpoint::MUSIC, [command, ..]) => self.music_asked(*command, now),
+            (endpoint::PHONE, [command, ..]) => self.call_asked(*command),
             // What the watch says of an app's state, and of the time, wants
-            // no answer; nor, from a phone that is playing nothing, does what
-            // it asks of the music.
-            (endpoint::APP_RUN_STATE | endpoint::TIME | endpoint::MUSIC, _) => {}
+            // no answer.
+            (endpoint::APP_RUN_STATE | endpoint::TIME, _) => {}
             // What the watch has changed itself, a record at a time, and
             // that there are no more: taken.
             (endpoint::BLOB_DB_BACK, [command @ (0x08 | 0x09 | 0x0A), low, high, ..]) => self.send(endpoint::BLOB_DB_BACK, &[command | 0x80, *low, *high, 1]),
@@ -1011,6 +1033,8 @@ impl Phone {
                     let seconds = self.clock.map_or(0, |(utc, at)| utc + now.saturating_sub(at) / PS);
                     self.insert(DATABASE_NOTIFICATIONS, &id, &notification(&id, seconds as u32, &title, &body), now);
                 }
+                Some(Job::Record { database, key, value: Some(value), .. }) => self.insert(database, &key, &value, now),
+                Some(Job::Record { database, key, value: None, .. }) => self.delete(database, &key, now),
                 Some(Job::Setting { key, value, .. }) => self.insert(DATABASE_SETTINGS, key.as_bytes(), &value, now),
                 _ => {}
             }
@@ -1036,6 +1060,17 @@ impl Phone {
         insert.extend((value.len() as u16).to_le_bytes());
         insert.extend(value);
         self.send(endpoint::BLOB_DB, &insert);
+        self.waiting = Some((Waiting::Database { token: self.token }, now));
+    }
+
+    /// Takes something out of one.
+    fn delete(&mut self, database: u8, key: &[u8], now: u64) {
+        self.token = self.token.wrapping_add(1).max(1);
+        let mut delete = vec![0x04];
+        delete.extend(self.token.to_le_bytes());
+        delete.extend([database, key.len() as u8]);
+        delete.extend(key);
+        self.send(endpoint::BLOB_DB, &delete);
         self.waiting = Some((Waiting::Database { token: self.token }, now));
     }
 
@@ -1077,6 +1112,10 @@ impl Phone {
                 _ => "starting".to_string(),
             };
             out += &format!("phone: installing {}, {progress}\n", app.name);
+        }
+        if !self.installed.is_empty() {
+            let names: Vec<&str> = self.installed.iter().map(|app| app.name.as_str()).collect();
+            out += &format!("phone: has installed {}\n", names.join(", "));
         }
         for (&endpoint, count) in &self.unanswered {
             out += &format!("phone: the watch sent {count} message{} to endpoint 0x{endpoint:04x}, which went unanswered\n", if *count == 1 { "" } else { "s" });

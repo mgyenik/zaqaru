@@ -1,6 +1,6 @@
 // Puts apps on a watch as a person does, in headless Chrome: chosen with the
-// button beside it, dropped on it, and dropped again; and a file that is no
-// app, which it says so of.
+// button beside it, dropped on it, and dropped again; a file that is no
+// app, which it says so of; and a call, from the phone's buttons.
 //
 //   node web/test-install.mjs [demo] [app.pbw …]    default round2, and its own app
 //
@@ -64,6 +64,11 @@ try {
   const wrong = join(scratch, "wrong.pbw");
   await writeFile(wrong, "this is no app");
   await comes("a file that is no app", () => drop(wrong), "failed");
+  // The phone's buttons: the watch shows what each is of.
+  const press = (name) => evaluate(`[...document.querySelectorAll(".watch-phone button")].find((b) => b.textContent === ${JSON.stringify(name)}).click()`);
+  await comes("Call", () => press("Call"), "ok");
+  await comes("End call", () => press("End call"), "ok");
+  await comes("End call, with none", () => press("End call"), "failed");
   const { faults, serial } = await evaluate(`window.zaqaruDebug.read("board").then(({ faults, serial }) => ({ faults, serial }))`);
   assert.equal(faults, 0);
   if (given.length) console.log(serial);

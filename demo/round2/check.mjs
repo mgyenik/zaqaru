@@ -91,7 +91,41 @@ const app = screen("app");
 await after("press select", 1500);
 screen("app-pressed");
 
+await after("press back", 1500);
+await after("open bench", 2000);
+const reopened = screen("app-reopened");
+await after("remove Bench", 1500);
+screen("app-removed");
+await after("apps", 0);
+
+// What goes on on its phone: a call, answered on the watch; something in
+// the calendar, which is the first thing down from the watchface; the
+// weather and the music, which the launcher shows, and the Music app works.
+await after("press back", 1500);
+await after("call Ada Lovelace, 555 0199", 1500);
+screen("call");
+await after("press up", 1500);
+screen("call-answered");
+await after("press down", 3500);
+await after("event 25 30 Standup @ the kitchen", 500);
+await after("press down", 2500);
+screen("timeline");
+await after("press back", 1500);
+await after("weather Paris: 18 rain 21 12 sun 25 14", 500);
+await after("music on", 500);
+await after("press select", 1500);
+screen("launcher-with-music");
+await after("press select", 2000);
+screen("music");
+await after("press down", 1500);
+screen("music-next");
+
 const answered = said();
+if (!(blue(reopened) > 30000)) fail(`the app was not opened by the phone: ${blue(reopened)} pixels of its blue`);
+if (!/the phone removed the app Bench/.test(answered)) fail("the app was not removed");
+if (/on the watch: Bench/.test(answered)) fail("the phone still has the app it removed");
+if (!/the phone put the event Standup on the timeline/.test(answered)) fail("the event was not put on the timeline");
+if (!/the phone sent the weather in Paris/.test(answered)) fail("the weather was not sent");
 if (!(litByShake > 0)) fail(`a shake did not light the backlight: ${litByShake}`);
 if (!(buzzesAfterNotification > buzzesBeforeNotification)) fail("a notification came and the motor never ran");
 if (!(buzzesAfterCharger > buzzesBeforeCharger)) fail("the charger went on and the motor never ran");

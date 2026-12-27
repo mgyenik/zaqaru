@@ -2,7 +2,8 @@
 // dropped on it. It goes as a file dropped on the terminal does — `upload
 // NAME SIZE` and its bytes, to the bench's front door, which has the watch's
 // phone install it — but on a session of its own, so what came of it can be
-// said beside the watch.
+// said beside the watch. What else the watch's phone is asked for with a
+// button there goes the same way.
 
 /// The bytes that send `bytes` to the door as a file called `name`.
 export function uploadOf(name, bytes) {
@@ -13,13 +14,13 @@ export function uploadOf(name, bytes) {
   return message;
 }
 
-/// What the door has answered an upload, of all its session has said since
+/// What the door has answered an upload, or a line for the phone, of all its session has said since
 /// it opened; null until it has: its prompt has come again.
 export function answerOf(text) {
   const prompts = text.split(/(?:^|\n)\$ /);
   if (prompts.length < 3) return null;
   const last = prompts[1].trim().split("\n").at(-1);
-  return { ok: /^the phone installed /.test(last), text: last };
+  return { ok: /^the phone (?!could not)|^a notification, /.test(last), text: last };
 }
 
 /// Whether a file is an app, by its name.
@@ -37,8 +38,17 @@ export class Installer {
 
   /// Resolves to what came of it: `{ ok, text }`.
   install(file) {
+    return this.send(async () => uploadOf(file.name, new Uint8Array(await file.arrayBuffer())));
+  }
+
+  /// The same, of a line typed at the door.
+  ask(line) {
+    return this.send(async () => new TextEncoder().encode(`${line}\n`));
+  }
+
+  send(made) {
     const done = this.last.then(async () => {
-      const message = uploadOf(file.name, new Uint8Array(await file.arrayBuffer()));
+      const message = await made();
       const id = this.open();
       return new Promise((resolve) => {
         this.sessions.set(id, { text: "", resolve });

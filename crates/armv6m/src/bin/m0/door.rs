@@ -223,6 +223,36 @@ const ROUND_2_WORLD: &str = "\
     hours 12|24             the clock's style, as set on the phone
 ";
 
+/// What goes on on either watch's phone.
+const PHONE_LIFE: &str = "\
+    music on|off|play|pause|next|previous, music volume PERCENT,
+    music ARTIST - TITLE    the phone's player, which the watch's Music app
+                            shows and works
+    call NAME[, NUMBER]     a call, rung on the watch, which can answer or
+                            decline it; call answer, call end: done here
+    weather PLACE: NOW KIND HIGH LOW [KIND HIGH LOW]
+                            for the Weather app: now and today, and tomorrow;
+                            sun, partly, cloudy, rain, downpour, snow,
+                            blizzard, sleet or other
+    event IN FOR TITLE[ @ PLACE]
+                            something in the calendar, so many minutes from
+                            now and so long: on the timeline (down, from the
+                            watchface), with a reminder ten minutes before
+    open APP, remove APP    of those the phone has installed
+";
+
+/// How one of those is written.
+fn life_usage(verb: &str) -> &'static str {
+    match verb {
+        "music" => "music on, off, play, pause, next, previous, volume PERCENT, or ARTIST - TITLE",
+        "call" => "call NAME[, NUMBER], and while there is a call, `call answer` or `call end`",
+        "weather" => "weather PLACE: NOW KIND HIGH LOW [KIND HIGH LOW], as `weather Paris: 18 rain 21 12`; `help` has the kinds; the phone must know the time (`zone`)",
+        "event" => "event IN FOR TITLE[ @ PLACE], as `event 15 30 Standup @ the kitchen`; the phone must know the time (`zone`)",
+        "open" => "open APP: one the phone has installed; `apps` says which",
+        _ => "remove APP: one the phone has installed; `apps` says which",
+    }
+}
+
 /// What the emulator board's firmware is told over its serial lines.
 const EMULATOR_WORLD: &str = "\
     phone on|off            whether a phone is connected: the launcher's
@@ -299,7 +329,7 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
             Some("exit" | "quit" | "logout") => break,
             Some("help") if door.watch => {
                 let world = if door.round_2 { ROUND_2_WORLD } else { EMULATOR_WORLD };
-                out.write_all([WATCH_HANDS, world, WATCH_BENCH].concat().as_bytes())?;
+                out.write_all([WATCH_HANDS, world, PHONE_LIFE, WATCH_BENCH].concat().as_bytes())?;
             }
             Some("help") => out.write_all(HELP.as_bytes())?,
             // A watch's buttons and screen, held and let go as the page
@@ -309,7 +339,7 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                     out.write_all(format!("{why}\n").as_bytes())?;
                 }
             }
-            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "light" | "motion")) if door.watch => {
+            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "open" | "remove" | "music" | "call" | "weather" | "event" | "light" | "motion")) if door.watch => {
                 let said = match if door.round_2 { round_2_command(verb, &words[1..]) } else { watch_command(verb, &words[1..]) } {
                     Ok(said) => said,
                     Err(why) => why,
@@ -482,6 +512,15 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
         "light" | "motion" => {
             tell(&format!("{verb} {}", args.join(" ")))?;
             Ok(format!("the watch's {verb} is {}", args.join(" ")))
+        }
+        "music" | "call" | "weather" | "event" | "open" | "remove" => {
+            let about = match verb {
+                "event" => "the event",
+                "open" | "remove" => "the app",
+                about => about,
+            };
+            let line = args.join(" ").replace(['\n', '\r'], " ");
+            phone(&format!("phone {verb} {line}"), about).map_err(|why| if why.starts_with("the board would not") { life_usage(verb).into() } else { why })
         }
         "apps" => Ok(apps()),
         "install" => match args {
@@ -656,6 +695,9 @@ fn apps() -> String {
     }
     if out.is_empty() {
         return "no apps: drop a .pbw on this terminal".into();
+    }
+    if let Some(installed) = console_now().unwrap_or_default().lines().find_map(|line| line.strip_prefix("phone: has installed ")) {
+        out += &format!("on the watch: {installed}\n");
     }
     out.trim_end().to_string()
 }
