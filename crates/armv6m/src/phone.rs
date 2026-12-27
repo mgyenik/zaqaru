@@ -46,6 +46,7 @@ const GIVE_UP: u64 = 20 * PS;
 const ANSWER: u64 = 30 * PS;
 
 mod life;
+pub mod voice;
 
 /// How many lines apps have logged are kept for whoever takes them.
 const LOGGED_KEPT: usize = 1000;
@@ -61,6 +62,9 @@ pub mod endpoint {
     pub const BLOB_DB_BACK: u16 = 0xB2DB;
     pub const MUSIC: u16 = 0x0020;
     pub const PHONE: u16 = 0x0021;
+    pub const AUDIO: u16 = 0x2710;
+    pub const VOICE: u16 = 0x2AF8;
+    pub const TIMELINE_ACTION: u16 = 0x2CB0;
     pub const APP_MESSAGE: u16 = 0x0030;
     pub const APP_LOG: u16 = 0x07D6;
     pub const PUT_BYTES: u16 = 0xBEEF;
@@ -410,6 +414,8 @@ pub struct Phone {
     messages: Vec<(u8, u64)>,
     /// The music, the calls and the rest that goes on on it.
     life: life::Life,
+    /// Its dictation, and the notifications it can be answered about.
+    voice: voice::Voice,
     pub frames_sent: u64,
     pub frames_resent: u64,
 }
@@ -915,6 +921,9 @@ impl Phone {
             }
             (endpoint::MUSIC, [command, ..]) => self.music_asked(*command, now),
             (endpoint::PHONE, [command, ..]) => self.call_asked(*command),
+            (endpoint::VOICE, _) => self.voice_asked(body),
+            (endpoint::AUDIO, _) => self.audio(body),
+            (endpoint::TIMELINE_ACTION, _) => self.action_asked(body),
             // What the watch says of an app's state, and of the time, wants
             // no answer.
             (endpoint::APP_RUN_STATE | endpoint::TIME, _) => {}
@@ -1030,6 +1039,7 @@ impl Phone {
                     self.notified += 1;
                     let mut id = *b"zaqaru's note \0\0";
                     id[14..].copy_from_slice(&self.notified.to_be_bytes());
+                    self.voice.notes.push((id, title.clone()));
                     let seconds = self.clock.map_or(0, |(utc, at)| utc + now.saturating_sub(at) / PS);
                     self.insert(DATABASE_NOTIFICATIONS, &id, &notification(&id, seconds as u32, &title, &body), now);
                 }
@@ -1134,20 +1144,22 @@ const DATABASE_NOTIFICATIONS: u8 = 4;
 const DATABASE_SETTINGS: u8 = 12;
 
 /// A notification, as the watch keeps one: an item of its timeline, whose
-/// attributes are its title and its body.
+/// attributes are its title and its body, and which can be replied to.
 fn notification(id: &[u8; 16], seconds: u32, title: &str, body: &str) -> Vec<u8> {
     let attributes: Vec<(u8, &str)> = [(1, title), (3, body)].into_iter().filter(|(_, text)| !text.is_empty()).collect();
-    let payload: Vec<u8> = attributes
+    let (actions, acts) = voice::actions();
+    let mut payload: Vec<u8> = attributes
         .iter()
         .flat_map(|(id, text)| [&[*id][..], &(text.len() as u16).to_le_bytes(), text.as_bytes()].concat())
         .collect();
+    payload.extend(acts);
     let mut out = id.to_vec();
     out.extend([0; 16]); // no parent
     out.extend(seconds.to_le_bytes());
     out.extend([0, 0]); // it does not last
     out.extend([1, 0, 0, 4]); // a notification, no flags, nothing done with it yet, laid out as one
     out.extend((payload.len() as u16).to_le_bytes());
-    out.extend([attributes.len() as u8, 0]);
+    out.extend([attributes.len() as u8, actions]);
     out.extend(payload);
     out
 }

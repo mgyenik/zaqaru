@@ -64,13 +64,15 @@ The phone finds the watch as it advertises, connects, pairs with it by
 comparing six digits, encrypts what they say, and speaks Pebble Protocol
 over the GATT service the watch looks for on one. It sets the time, sends
 notifications, sets the clock's style, installs apps and runs their
-JavaScript, plays music, gets calls, and sends the weather and the calendar
+JavaScript, plays music, gets calls, takes dictation, and sends the weather and the calendar
 (see [the other's README](../pebble/README.md)), and does no more
 of what the Pebble app does. The packets are modelled, not the radio waves:
 none is lost but by the phone being away.
 
-Not here is sound: the microphone hears silence, and the speaker's samples
-go nowhere.
+The microphone hears silence, or what `say` says near it: a voice's pitch
+and rhythm, not its words, which the phone is told instead of recognizing
+them. It hears nothing of the room the page is open in. The watch has no
+speaker.
 
 The model is made from Pebble OS's drivers and the parts' data sheets, and
 has not been compared with a watch. What the firmware never does with a

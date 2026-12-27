@@ -160,7 +160,7 @@ impl Item<'_> {
 impl Phone {
     /// Whether `words` begin with something [`Phone::live`] does.
     pub fn lives(words: &str) -> bool {
-        matches!(words.split_whitespace().next(), Some("music" | "call" | "weather" | "event" | "open" | "remove"))
+        matches!(words.split_whitespace().next(), Some("music" | "call" | "weather" | "event" | "open" | "remove" | "say"))
     }
 
     /// Has something go on on the phone:
@@ -171,7 +171,8 @@ impl Phone {
     /// - `weather PLACE: NOW KIND HIGH LOW [KIND HIGH LOW]`: today's, and
     ///   tomorrow's;
     /// - `event IN FOR TITLE[ @ PLACE]`: minutes from now, and long;
-    /// - `open APP` and `remove APP`, of those it has installed.
+    /// - `open APP` and `remove APP`, of those it has installed;
+    /// - `say WORDS`: what is said near the watch ([`Phone::overhear`]).
     pub fn live(&mut self, words: &str, now: u64) -> Result<(), String> {
         let (verb, rest) = words.trim().split_once(char::is_whitespace).unwrap_or((words.trim(), ""));
         let rest = rest.trim();
@@ -180,6 +181,7 @@ impl Phone {
             "call" => self.call(rest)?,
             "weather" => self.weather(rest, now)?,
             "event" => self.event(rest, now)?,
+            "say" => self.overhear(rest)?,
             "open" | "remove" => {
                 let app = self.installed.iter().find(|app| app.name.eq_ignore_ascii_case(rest)).cloned();
                 let app = app.ok_or_else(|| format!("phone {verb}: the phone has installed no app called `{rest}`"))?;
@@ -190,7 +192,7 @@ impl Phone {
                     self.record(DATABASE_APPS, app.uuid.to_vec(), None, &format!("remove the app {}", app.name), format!("removed the app {}", app.name));
                 }
             }
-            _ => return Err(format!("phone `{verb}`: expected `music`, `call`, `weather`, `event`, `open` or `remove`")),
+            _ => return Err(format!("phone `{verb}`: expected `music`, `call`, `weather`, `event`, `open`, `remove` or `say`")),
         }
         self.work(now);
         Ok(())
@@ -429,10 +431,10 @@ impl Phone {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn phone() -> Phone {
+    pub fn phone() -> Phone {
         let mut phone = Phone::by_air();
         phone.opened(0);
         phone.stream_out.clear();
@@ -441,7 +443,7 @@ mod tests {
     }
 
     /// The messages sent since it was last asked: their endpoints, and them.
-    fn sent(phone: &mut Phone) -> Vec<(u16, Vec<u8>)> {
+    pub fn sent(phone: &mut Phone) -> Vec<(u16, Vec<u8>)> {
         let mut out = Vec::new();
         while let Some(high) = phone.stream_out.pop_front() {
             let head: Vec<u8> = phone.stream_out.drain(..3).collect();

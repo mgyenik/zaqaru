@@ -51,6 +51,11 @@ tools do to this board (`crates/armv6m/src/phone.rs`).
   for some of it below the watch, and more to type: `music Ada - Tea`, `call
   Ada, 555 0199`, `weather Paris: 18 rain 21 12`, `event 15 30 Standup @ the
   kitchen`. `open` and `remove` are for apps it has installed.
+- **Voice.** A notification can be replied to, by voice or with a canned
+  message: Select, then Reply. `say on my way` is what the watch hears when
+  it next listens. A Round 2 has a microphone and no speaker, and the sound
+  it is given is a voice's only in pitch and rhythm: the phone is told the
+  words.
 - **JavaScript.** An app's other half (PebbleKit JS) runs in the page while
   the watch runs the app: `Pebble.sendAppMessage` and `appmessage`, both ways;
   `localStorage`, kept from one time to the next; location, if the browser is

@@ -66,6 +66,20 @@ const buzzesBeforeNotification = board().watch.buzzes;
 await after("notify Ada: The kettle is on", 2000);
 screen("notification");
 const buzzesAfterNotification = board().watch.buzzes;
+// It is replied to by voice: the microphone hears what is said, the phone
+// takes it down, and the watch sends it. The menu has Dismiss first.
+await after("press select", 1000);
+await after("press down", 500);
+await after("press select", 1000);
+await after("say on my way with biscuits", 0);
+await after("press select", 1000);
+screen("listening");
+await after("speed 1", 2500);
+screen("dictated");
+await after("press select", 1500);
+screen("replied");
+await after("board", 1500);
+await after("press back", 0);
 // The time is written on it, and on the next in the clock's other style.
 await after("press back", 1500);
 await after("hours 24", 500);
@@ -126,6 +140,8 @@ if (!/the phone removed the app Bench/.test(answered)) fail("the app was not rem
 if (/on the watch: Bench/.test(answered)) fail("the phone still has the app it removed");
 if (!/the phone put the event Standup on the timeline/.test(answered)) fail("the event was not put on the timeline");
 if (!/the phone sent the weather in Paris/.test(answered)) fail("the weather was not sent");
+if (!/took down "on my way with biscuits", from [\d.]+ s of sound/.test(answered)) fail("what was said was not taken down, or the microphone heard nothing");
+if (!/sent Ada the reply: on my way with biscuits/.test(answered)) fail("the reply was not sent");
 if (!(litByShake > 0)) fail(`a shake did not light the backlight: ${litByShake}`);
 if (!(buzzesAfterNotification > buzzesBeforeNotification)) fail("a notification came and the motor never ran");
 if (!(buzzesAfterCharger > buzzesBeforeCharger)) fail("the charger went on and the motor never ran");

@@ -1226,6 +1226,15 @@ impl Machine {
         Some(answer)
     }
 
+    /// Makes the sound of someone speaking near a Round 2, for so long: at
+    /// once, or as soon as its microphone is on. False if the board is not
+    /// one.
+    pub fn speak(&mut self, ms: u32) -> bool {
+        let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc else { return false };
+        soc.speak(ms);
+        true
+    }
+
     /// Flicks the wrist a Round 2 is on. False if the board is not one.
     pub fn flick(&mut self) -> bool {
         let crate::bus::Soc::Sf32(soc) = &mut self.bus.soc else { return false };

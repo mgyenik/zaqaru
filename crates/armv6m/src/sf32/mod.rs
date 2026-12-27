@@ -718,6 +718,8 @@ pub struct Sf32 {
     woken: u32,
     /// The microphone: when it has next filled half its buffer.
     pdm: Option<u64>,
+    /// What it is to hear.
+    speech: Speech,
     tsen: Option<u64>,
     /// MAILBOX2's pending doorbells, and whether someone holds its mutex.
     bells: u32,
@@ -771,6 +773,7 @@ impl Default for Sf32 {
             gpio_isr: [0; 2],
             woken: 0,
             pdm: None,
+            speech: Speech::default(),
             tsen: None,
             bells: 0,
             quiet: false,
@@ -1104,6 +1107,11 @@ impl Sf32 {
     /// How many times it has started.
     pub fn buzzes(&self) -> u64 {
         self.board.haptics.starts
+    }
+
+    /// Someone speaks near the microphone, for so long.
+    pub fn speak(&mut self, ms: u32) {
+        self.speech = Speech { at: 0, samples: ms.saturating_mul(Speech::RATE / 1000) };
     }
 
     pub fn flick(&mut self) {
@@ -1457,6 +1465,7 @@ impl Sf32 {
                 self.set_reg(unit, offset, value);
                 if self.reg(unit, 0) & 1 == 0 {
                     self.pdm = None;
+                    self.speech.unheard();
                 }
             }
             Unit::Mailbox1 => match offset {
@@ -1780,9 +1789,9 @@ impl Sf32 {
             }
         }
         if self.pdm.is_some_and(|at| at <= now) {
-            // A quiet room.
             let (words, _) = self.pdm_chunk();
-            self.given.push((REQ_PDM_L, vec![0; 4 * words as usize]));
+            let sound = (0..2 * words).flat_map(|_| self.speech.sample().to_le_bytes()).collect();
+            self.given.push((REQ_PDM_L, sound));
             self.pdm = None;
         }
         if self.tsen.is_some_and(|at| at <= now) {
@@ -1927,9 +1936,64 @@ fn crc_out(crc: u32, cr: u32) -> u32 {
     if cr & 1 << 7 != 0 { crc.reverse_bits() >> (32 - crc_width(cr)) } else { crc }
 }
 
+/// The sound of someone speaking, to a microphone taking 16,000 samples a
+/// second: no words, but what an encoder and an ear find in them, a voice's
+/// pitch, wandering, and its loudness, rising and falling with syllables. A
+/// quiet room before and after.
+#[derive(Clone, Debug, Default)]
+struct Speech {
+    at: u32,
+    samples: u32,
+}
+
+impl Speech {
+    const RATE: u32 = 16_000;
+    const SYLLABLE: u32 = Speech::RATE * 175 / 1000;
+
+    fn sample(&mut self) -> i16 {
+        if self.at >= self.samples {
+            return 0;
+        }
+        let n = self.at;
+        self.at += 1;
+        // Loudest halfway through a syllable, of which each has its pitch.
+        let within = n % Speech::SYLLABLE;
+        let loud = within.min(Speech::SYLLABLE - within) as i32 * 2 * 3000 / Speech::SYLLABLE as i32;
+        let hertz = 110 + n / Speech::SYLLABLE * 37 % 60;
+        let period = (Speech::RATE / hertz) as i32;
+        let phase = n as i32 % period;
+        // A glottis's saw, and the mouth ringing with it.
+        let saw = 2000 * phase / period - 1000;
+        let ring = if phase / 12 % 2 == 0 { 500 } else { -500 } * (period - phase) / period;
+        (loud * (saw + ring) / 1500) as i16
+    }
+
+    /// The microphone is off: what was being said is not said again.
+    fn unheard(&mut self) {
+        if self.at > 0 {
+            *self = Speech::default();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_is_heard_once_and_is_neither_silent_nor_clipped() {
+        let mut speech = Speech { at: 0, samples: 16_000 };
+        speech.unheard(); // turned off before it began, as a driver does first
+        let heard: Vec<i32> = (0..17_000).map(|_| i32::from(speech.sample())).collect();
+        let loudest = heard.iter().map(|sample| sample.abs()).max().unwrap();
+        assert!((1000..10_000).contains(&loudest), "{loudest}");
+        assert!(heard[..16_000].iter().filter(|&&sample| sample == 0).count() < 2_000);
+        assert!(heard[16_000..].iter().all(|&sample| sample == 0));
+        let mut speech = Speech { at: 0, samples: 100 };
+        speech.sample();
+        speech.unheard();
+        assert_eq!(speech.sample(), 0);
+    }
 
     /// The two sums PebbleOS checks the unit with before it trusts it.
     #[test]

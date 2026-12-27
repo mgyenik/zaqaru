@@ -930,10 +930,15 @@ impl Board {
                     }
                     // What goes on on it is the same, whichever way it
                     // reaches the watch.
-                    _ if armv6m::phone::Phone::lives(rest) => match self.machine.ask_phone(|phone, now| phone.phone.live(rest, now)) {
-                        Some(done) => done,
-                        None => self.watch.phone.live(rest, now),
-                    },
+                    _ if armv6m::phone::Phone::lives(rest) => {
+                        if let Some(words) = rest.trim().strip_prefix("say ") {
+                            self.machine.speak(armv6m::phone::voice::speech_ms(words));
+                        }
+                        match self.machine.ask_phone(|phone, now| phone.phone.live(rest, now)) {
+                            Some(done) => done,
+                            None => self.watch.phone.live(rest, now),
+                        }
+                    }
                     ["message", ..] => {
                         let words = rest.trim().strip_prefix("message").unwrap_or("");
                         match self.machine.ask_phone(|phone, now| phone.phone.message_app(words, now)) {

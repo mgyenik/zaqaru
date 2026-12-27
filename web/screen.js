@@ -69,6 +69,7 @@ const BACKLIGHT_OFF = 180;
 /// words, is typed at the door (`help`).
 const PHONE = [
   ["Notify", "notify Ada: The kettle is on"],
+  ["Say", "say On my way"],
   ["Call", "call Ada Lovelace, 555 0199"],
   ["End call", "call end"],
   ["Music", "music on"],

@@ -238,6 +238,10 @@ const PHONE_LIFE: &str = "\
                             something in the calendar, so many minutes from
                             now and so long: on the timeline (down, from the
                             watchface), with a reminder ten minutes before
+    say WORDS               something said near the watch, when it next
+                            listens, or now if it does: a voice reply to a
+                            notification (select, then Reply), a reminder,
+                            or what an app asks for
     open APP, remove APP    of those the phone has installed
 ";
 
@@ -248,6 +252,7 @@ fn life_usage(verb: &str) -> &'static str {
         "call" => "call NAME[, NUMBER], and while there is a call, `call answer` or `call end`",
         "weather" => "weather PLACE: NOW KIND HIGH LOW [KIND HIGH LOW], as `weather Paris: 18 rain 21 12`; `help` has the kinds; the phone must know the time (`zone`)",
         "event" => "event IN FOR TITLE[ @ PLACE], as `event 15 30 Standup @ the kitchen`; the phone must know the time (`zone`)",
+        "say" => "say WORDS: what is said near the watch, as `say on my way`",
         "open" => "open APP: one the phone has installed; `apps` says which",
         _ => "remove APP: one the phone has installed; `apps` says which",
     }
@@ -339,7 +344,7 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                     out.write_all(format!("{why}\n").as_bytes())?;
                 }
             }
-            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "open" | "remove" | "music" | "call" | "weather" | "event" | "light" | "motion")) if door.watch => {
+            Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "open" | "remove" | "music" | "call" | "weather" | "event" | "say" | "light" | "motion")) if door.watch => {
                 let said = match if door.round_2 { round_2_command(verb, &words[1..]) } else { watch_command(verb, &words[1..]) } {
                     Ok(said) => said,
                     Err(why) => why,
@@ -513,8 +518,9 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
             tell(&format!("{verb} {}", args.join(" ")))?;
             Ok(format!("the watch's {verb} is {}", args.join(" ")))
         }
-        "music" | "call" | "weather" | "event" | "open" | "remove" => {
+        "music" | "call" | "weather" | "event" | "open" | "remove" | "say" => {
             let about = match verb {
+                "say" => "hears",
                 "event" => "the event",
                 "open" | "remove" => "the app",
                 about => about,
