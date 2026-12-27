@@ -296,9 +296,10 @@ pub struct Touch {
     second: bool,
 }
 
-/// The version the stand-in for its firmware says is the newest, so that
-/// nothing is written to it.
-const TOUCH_VERSION: u8 = 0x5A;
+/// The version of its own firmware a watch's touch controller has by the
+/// time it is sold: what Pebble OS v4.48.4 compares it with, and would
+/// write to it otherwise, which this does not take.
+const TOUCH_VERSION: u8 = 7;
 const CLICK: u8 = 0x05;
 const DOUBLE_CLICK: u8 = 0x0B;
 
