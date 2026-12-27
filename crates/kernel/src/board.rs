@@ -311,6 +311,9 @@ pub struct Watch {
     pub held: u8,
     /// Where a finger is on the screen, if one is.
     pub touching: Option<(u16, u16)>,
+    /// What is to be done to it, soonest first, and when in the board's
+    /// time: a press or a swipe, whose timing is the watch's to judge.
+    playing: VecDeque<(u64, Act)>,
     /// Whether the firmware has the vibration motor on, by what it last
     /// said.
     pub vibrating: bool,
@@ -324,6 +327,14 @@ pub struct Watch {
     /// far end of Pebble Protocol on its console, which sets its time and
     /// its time zone and installs apps.
     pub phone: armv6m::phone::Phone,
+}
+
+/// Something done to a watch by hand: a button held or let go, or a finger
+/// put on the screen, moved, or lifted.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Button(u8, bool),
+    Touch(Option<(u16, u16)>),
 }
 
 /// How long the machine runs at a time while the phone has work: each of
@@ -681,6 +692,9 @@ impl Board {
     /// - `button select down` and `up` hold and let go a watch's button —
     ///   `back`, `up`, `select` or `down` — and `touch 130 130` puts a
     ///   finger on its screen, or moves it, and `touch up` lifts it;
+    /// - `play 0 button back down, 100 button back up` does each of those
+    ///   so many of the watch's own milliseconds from now, to the instant,
+    ///   however fast the board is run: a press, or a swipe;
     /// - `qemu 5 5001` sends a watch a frame of the emulator's serial
     ///   protocol — protocol 5, the battery: 80%, on the charger — which is
     ///   how it is told about the world its firmware only pretends to
@@ -839,37 +853,21 @@ impl Board {
                 }
                 Ok(())
             }
-            "button" => {
-                let (name, state) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
-                if !self.is_watch() {
-                    return Err("the board has no buttons of a watch's; `pin PC13 high` drives a pin".into());
-                }
-                let pin = armv6m::pebble::BUTTONS
-                    .iter()
-                    .position(|&button| button == name)
-                    .ok_or_else(|| format!("button `{name}`: a watch has {}", armv6m::pebble::BUTTONS.join(", ")))?;
-                let down = match state.trim() {
-                    "down" => true,
-                    "up" => false,
-                    other => return Err(format!("`{other}`: a button goes `down` or `up`")),
-                };
-                self.watch.held = self.watch.held & !(1 << pin) | u8::from(down) << pin;
-                self.machine.drive(0, pin as u8, down.then_some(true));
+            "button" | "touch" => {
+                let act = self.act_of(line)?;
+                self.act(act);
                 Ok(())
             }
-            "touch" => {
-                let at = match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
-                    ["up"] => None,
-                    [x, y] => match (x.parse(), y.parse()) {
-                        (Ok(x), Ok(y)) => Some((x, y)),
-                        _ => return Err(format!("touch `{}`: expected a pixel, `130 130`, or `up`", rest.trim())),
-                    },
-                    _ => return Err(format!("touch `{}`: expected a pixel, `130 130`, or `up`", rest.trim())),
-                };
-                if !self.machine.touch(at) {
-                    return Err(format!("the {} has no touchscreen", self.chip));
+            "play" => {
+                let mut acts = Vec::new();
+                for step in rest.split(',') {
+                    let (ms, line) = step.trim().split_once(char::is_whitespace).unwrap_or((step.trim(), ""));
+                    let ms = ms.parse::<u64>().ok().filter(|&ms| ms <= 60_000).ok_or_else(|| format!("play `{}`: expected milliseconds, at most 60000, and a `button` or a `touch`", step.trim()))?;
+                    acts.push((self.machine.time + ms * 1_000_000_000, self.act_of(line)?));
                 }
-                self.watch.touching = at;
+                self.watch.playing.extend(acts);
+                // Stable, so what is due at one instant is done in order.
+                self.watch.playing.make_contiguous().sort_by_key(|&(due, _)| due);
                 Ok(())
             }
             "uart" => {
@@ -939,7 +937,7 @@ impl Board {
                 }
             }
             "" => Ok(()),
-            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire`, `rewire`, and a watch `button NAME down|up`, `touch X Y`, `touch up`, `uart N HEX`, `qemu PROTOCOL HEX`, `light LUX`, `motion X Y Z`, `phone zone MINUTES [NAME]` and `phone install PATH`")),
+            other => Err(format!("`{other}`: the board takes `part NAME`, `image TEXT`, `pin PIN LEVEL`, `udp PORT TEXT`, `ping`, `keys HEX`, `temperature C`, `speed X`, `pause`, `resume`, `advance D`, `wire LINE`, `unwire`, `rewire`, and a watch `button NAME down|up`, `touch X Y`, `touch up`, `play MS LINE, …`, `uart N HEX`, `qemu PROTOCOL HEX`, `light LUX`, `motion X Y Z`, `phone zone MINUTES [NAME]` and `phone install PATH`")),
         }
     }
 
@@ -957,6 +955,75 @@ impl Board {
             self.watch.phone.install(app, now);
         }
         Ok(())
+    }
+
+    /// What a `button` or a `touch` line does to a watch.
+    fn act_of(&self, line: &str) -> Result<Act, String> {
+        let (verb, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+        match verb {
+            "button" => {
+                let (name, state) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
+                if !self.is_watch() {
+                    return Err("the board has no buttons of a watch's; `pin PC13 high` drives a pin".into());
+                }
+                let pin = armv6m::pebble::BUTTONS
+                    .iter()
+                    .position(|&button| button == name)
+                    .ok_or_else(|| format!("button `{name}`: a watch has {}", armv6m::pebble::BUTTONS.join(", ")))?;
+                match state.trim() {
+                    "down" => Ok(Act::Button(pin as u8, true)),
+                    "up" => Ok(Act::Button(pin as u8, false)),
+                    other => Err(format!("`{other}`: a button goes `down` or `up`")),
+                }
+            }
+            "touch" => {
+                let wrong = || format!("touch `{}`: expected a pixel, `130 130`, or `up`", rest.trim());
+                if !self.is_watch() {
+                    return Err(format!("the {} has no touchscreen", self.chip));
+                }
+                match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["up"] => Ok(Act::Touch(None)),
+                    [x, y] => Ok(Act::Touch(Some((x.parse().map_err(|_| wrong())?, y.parse().map_err(|_| wrong())?)))),
+                    _ => Err(wrong()),
+                }
+            }
+            _ => Err(format!("`{verb}`: a `button` or a `touch` is played")),
+        }
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Button(pin, down) => {
+                self.watch.held = self.watch.held & !(1 << pin) | u8::from(down) << pin;
+                self.machine.drive(0, pin, down.then_some(true));
+            }
+            Act::Touch(at) => {
+                self.machine.touch(at);
+                self.watch.touching = at;
+            }
+        }
+    }
+
+    /// Runs the machine to `until`, or for so many instructions, doing what
+    /// a watch's wearer has been set to do at the instant it is due.
+    fn run_worn(&mut self, until: u64, instructions: u64) -> Outcome {
+        let last = self.machine.retired.saturating_add(instructions);
+        loop {
+            let due = self.watch.playing.front().map(|&(due, _)| due);
+            let outcome = self.machine.run_until(due.map_or(until, |due| due.min(until)), last.saturating_sub(self.machine.retired));
+            // Asleep with nothing to wake it, time stands still for it: a
+            // button is what would wake it.
+            let come = |due: u64| due <= self.machine.time || due <= until && outcome == Outcome::Asleep;
+            if !due.is_some_and(come) || !matches!(outcome, Outcome::Budget | Outcome::Asleep) {
+                return outcome;
+            }
+            if let Some((_, act)) = self.watch.playing.pop_front() {
+                self.act(act);
+            }
+            if self.machine.at_horizon() || self.machine.retired >= last {
+                return outcome;
+            }
+        }
     }
 
     /// The phone's turn: time has passed for it, and what it has to say
@@ -977,9 +1044,9 @@ impl Board {
     fn run_to(&mut self, until: u64) -> Outcome {
         loop {
             if !(self.is_watch() && self.watch.phone.busy()) {
-                return self.machine.run_until(until, u64::MAX);
+                return self.run_worn(until, u64::MAX);
             }
-            let outcome = self.machine.run_until(until.min(self.machine.time + PHONE_SLICE), u64::MAX);
+            let outcome = self.run_worn(until.min(self.machine.time + PHONE_SLICE), u64::MAX);
             self.collect();
             self.phone_turn();
             // Held at an instant short of `until` (`System::hold_board`),
@@ -1118,7 +1185,7 @@ impl Board {
             }
             Speed::Max => {
                 let instructions = (now.saturating_sub(last) / 1000 * MAX_RATE).clamp(MIN_INSTRUCTIONS, MAX_INSTRUCTIONS);
-                let outcome = self.machine.run_until(u64::MAX, instructions);
+                let outcome = self.run_worn(u64::MAX, instructions);
                 self.rebase(now);
                 outcome
             }
@@ -3126,6 +3193,36 @@ mod tests {
             assert!(nucleo.command(line).is_err(), "{line}");
         }
         assert!(nucleo.json().contains(r#""watch":null"#));
+    }
+
+    #[test]
+    fn what_is_played_on_a_watch_is_done_at_its_instant_in_whatever_steps_it_runs() {
+        // `b .`, for ever, from a vector table at the start of its flash.
+        let flash = watch().machine.bus.flash_base;
+        let image: Vec<u8> = [0x2000_2000, flash + 9, 0xE7FE_E7FE].into_iter().flat_map(u32::to_le_bytes).collect();
+        const MS: u64 = 1_000_000_000;
+        for step in [MS / 3, 7 * MS, 500 * MS] {
+            let mut board = watch();
+            board.machine = Machine::new(armv6m::part::PEBBLE, &image).unwrap();
+            board.command("play 0 button back down, 100 button back up, 50 touch 10 20, 60 touch up").unwrap();
+            assert_eq!(board.watch.held, 0, "nothing yet: the board has not run");
+            let mut seen = Vec::new();
+            while board.machine.time < 200 * MS {
+                board.run_to(board.machine.time + step);
+                seen.push((board.machine.time, board.watch.held, board.watch.touching));
+            }
+            for (time, held, touching) in seen {
+                assert_eq!(held, u8::from(time < 100 * MS), "at {time} ps, in steps of {step}");
+                assert_eq!(touching.is_some(), (50 * MS..60 * MS).contains(&time), "at {time} ps, in steps of {step}");
+            }
+            assert!(board.watch.playing.is_empty());
+        }
+        let mut board = watch();
+        for wrong in ["play", "play 5", "play 5 pause", "play x touch up", "play 0 button back down, 5 button nose up"] {
+            assert!(board.command(wrong).is_err(), "{wrong}");
+        }
+        assert!(board.watch.playing.is_empty(), "all of it or none");
+        assert!(board_running(&[], &[]).command("play 0 touch 1 1").is_err());
     }
 
     #[test]

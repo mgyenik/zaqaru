@@ -429,16 +429,14 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
                 Some(ms) => ms.parse::<u64>().ok().filter(|&ms| ms <= 10_000).ok_or("press NAME [MS]: at most 10000 milliseconds")?,
                 None => 100,
             };
-            tell(&format!("button {name} down"))?;
+            tell(&format!("play 0 button {name} down, {ms} button {name} up"))?;
             let_run(ms);
-            tell(&format!("button {name} up"))?;
             Ok(format!("pressed {name} for {ms} ms"))
         }
         "tap" => {
             let (Some(x), Some(y)) = (pixel(0), pixel(1)) else { return Err("tap X Y: a pixel of the screen".into()) };
-            tell(&format!("touch {x} {y}"))?;
+            tell(&format!("play 0 touch {x} {y}, 80 touch up"))?;
             let_run(80);
-            tell("touch up")?;
             Ok(format!("tapped ({x}, {y})"))
         }
         "swipe" => {
@@ -446,11 +444,11 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
                 return Err("swipe X1 Y1 X2 Y2: from one pixel to another".into());
             };
             const STEPS: i32 = 12;
-            for step in 0..=STEPS {
-                tell(&format!("touch {} {}", x1 + (x2 - x1) * step / STEPS, y1 + (y2 - y1) * step / STEPS))?;
-                let_run(16);
-            }
-            tell("touch up")?;
+            const EACH: i32 = 16;
+            let moves = (0..=STEPS).map(|step| format!("{} touch {} {}", step * EACH, x1 + (x2 - x1) * step / STEPS, y1 + (y2 - y1) * step / STEPS));
+            let up = (STEPS + 1) * EACH;
+            tell(&format!("play {}, {up} touch up", moves.collect::<Vec<_>>().join(", ")))?;
+            let_run(up as u64);
             Ok(format!("swiped from ({x1}, {y1}) to ({x2}, {y2})"))
         }
         // The firmware starts out believing a phone is there while showing
@@ -529,10 +527,9 @@ fn board_ms(status: &str) -> Option<f64> {
     line.split_whitespace().next()?.parse::<f64>().ok().map(|seconds| seconds * 1000.0)
 }
 
-/// Waits until the board has run `ms` more of its own milliseconds: a
-/// press or a swipe is that long to the watch, however slowly the host
-/// runs it. At least as many of this container's pass too, for a board run
-/// faster than it. One that stands still is not waited for.
+/// Waits until the board has run `ms` more of its own milliseconds, and so
+/// done what it was told to `play` in them. One that stands still is not
+/// waited for.
 fn let_run(ms: u64) {
     let sleep = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
     let now = || console_now().ok().and_then(|status| board_ms(&status));

@@ -20,13 +20,13 @@ if (!modulePath) {
   process.exit(2);
 }
 const { board, wrongBy, until, after, screen, fail, finish, said } = await wear(modulePath, prefix);
-// As fast as the host can go: Pebble OS takes four seconds of its own time
-// to come up, most of it its file system's first look at its flash.
-await after("speed max", 0);
+// Pebble OS takes four seconds of its own time to come up, most of it its
+// file system's first look at its flash. That is hurried, but not to `max`:
+// once up it is asleep so much that half a minute would go by before it was
+// told to slow down, and the launcher gives way to the watchface by then.
+await after("speed 4", 0);
 await until("the launcher", () => /Starting Launcher/.test(board().serial));
-// And then as a watch is worn: a press is held for a tenth of a second
-// of the container's time, which at any other speed is not one of the
-// watch's.
+// And then as a watch is worn.
 await after("speed 1", 1500);
 const launcher = screen("launcher");
 // A finger: a tap opens the row under it, a drag upwards scrolls the menu
