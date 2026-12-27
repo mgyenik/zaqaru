@@ -81,8 +81,10 @@ export class ScreenView {
   /// in view; `type` sends a line to the board's front door; `live` says
   /// whether the page is following the live run, whose frames are sent.
   /// `ask(x, y)`, if given, is asked where a pixel came from: an
-  /// Alt-click on the screen.
-  constructor(body, { read, type, live = () => false, ask = null, zone = true }) {
+  /// Alt-click on the screen. `install(file)` puts an app on a watch, and
+  /// resolves to what came of it.
+  constructor(body, { read, type, live = () => false, ask = null, zone = true, install = null }) {
+    this.install = install;
     this.zone = zone;
     this.read = read;
     this.ask = ask;
@@ -202,8 +204,37 @@ export class ScreenView {
       });
       for (const lifted of ["pointerup", "pointercancel", "blur"]) element.addEventListener(lifted, () => set(false));
     }
+    if (this.install) {
+      frame.insertAdjacentHTML("afterend", `<div class="watch-apps"><button type="button">Install app…</button><input type="file" accept=".pbw" multiple hidden>
+        <span class="watch-said" role="status">a .pbw, or drop one on the watch</span></div>`);
+      const row = frame.nextElementSibling;
+      const [button, input] = [row.querySelector("button"), row.querySelector("input")];
+      this.said = row.querySelector(".watch-said");
+      button.onclick = () => input.click();
+      input.onchange = () => {
+        for (const file of input.files) this.installApp(file);
+        input.value = ""; // so that the same file, built again, is a change
+      };
+    }
     const heading = this.canvas.closest(".panel")?.querySelector("h2");
     if (heading) heading.innerHTML = `<span class="path">screen</span> — the watch's; click it and use the arrow keys, or touch it`;
+  }
+
+  /// Puts an app on the watch, saying beside it how that goes.
+  async installApp(file) {
+    const say = (text, state) => {
+      this.said.textContent = text;
+      this.said.dataset.state = state;
+    };
+    say(`installing ${file.name}…`, "busy");
+    try {
+      const { ok, text } = await this.install(file);
+      say(text, ok ? "ok" : "failed");
+      return ok;
+    } catch (error) {
+      say(`${file.name} could not be read: ${error.message ?? error}`, "failed");
+      return false;
+    }
   }
 
   /// A finger on a watch's screen, down or moved: the pixel under it.
@@ -267,6 +298,10 @@ export class ScreenView {
     this.busy = true;
     try {
       const answer = await this.read(`board/display/${this.frame ?? 0}`);
+      // Live, it is read at the instant the panels were last brought up to,
+      // which is behind the frames sent: one older than what is drawn is
+      // the past.
+      if (this.live() && answer?.frame < this.frame) return;
       if (answer?.off) this.status.textContent = "the panel is dark";
       else if (answer?.pixels !== undefined) this.draw(answer);
     } catch {

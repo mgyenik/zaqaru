@@ -33,6 +33,7 @@ function tellShell(message) {
 import { request as requestUsb } from "./usb.js";
 import * as bench from "./bench.js";
 import { MemoryView } from "./memory.js";
+import { Installer, isApp } from "./install.js";
 import { ScreenView } from "./screen.js";
 import { FIELDS, Options, emptySpec, isEmpty, matches } from "./filters.js";
 import { progressHtml } from "./progress.js";
@@ -488,6 +489,7 @@ worker.onmessage = (event) => {
       }
       return;
     }
+    if (installer.heard(message)) return;
     if (message.id !== terminalId) return;
     if (message.data) terminalWrite(message.data);
     if (message.ended) terminalWrite(`\n[the session ended${message.error ? `: ${message.error}` : ""}]\n`);
@@ -1039,9 +1041,9 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId });
-  // A file dropped on the screen goes where one dropped on the terminal
-  // does: an app, dropped on a watch, is installed on it.
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file) });
+  // An app dropped on a watch is installed on it; any other file goes where
+  // one dropped on the terminal does.
   element.ondragover = (event) => {
     if (!event.dataTransfer?.types.includes("Files") || terminalId === null) return;
     event.preventDefault();
@@ -1051,7 +1053,10 @@ function makeScreenPanel() {
   element.ondrop = async (event) => {
     event.preventDefault();
     element.classList.remove("dropping");
-    for (const file of event.dataTransfer.files) await uploadToTerminal(file);
+    for (const file of event.dataTransfer.files) {
+      if (screenView.watch && isApp(file)) screenView.installApp(file);
+      else await uploadToTerminal(file);
+    }
   };
 }
 
@@ -1165,6 +1170,20 @@ async function uploadToTerminal(file) {
   worker.postMessage({ type: "write", id: terminalId, data: message }, [message.buffer]);
   if (!playing && finished === null) $("play").click();
 }
+
+/// What installs an app on a watch: see `install.js`.
+const installer = new Installer({
+  open: () => {
+    const id = nextRequest++;
+    worker.postMessage({ type: "open", id, port: terminalPort });
+    return id;
+  },
+  write: (id, data) => {
+    worker.postMessage({ type: "write", id, data }, [data.buffer]);
+    if (!playing && finished === null) $("play").click();
+  },
+  close: (id) => worker.postMessage({ type: "close", id }),
+});
 
 /// A command for the board's clock, through the bench's front door as a
 /// typed one would go — so a recording has it — on a session of its own,

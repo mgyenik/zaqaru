@@ -35,7 +35,8 @@ tools do to this board (`crates/armv6m/src/phone.rs`).
   America/New_York` — and the phone sets the watch's clock and zone. By
   its name the firmware knows the zone's daylight saving, from its own
   table; `pbl pebble time show` says what it made of it.
-- **Apps.** Drop a `.pbw` on the watch or on the terminal: it is uploaded
+- **Apps.** Choose a `.pbw` with **Install app…**, below the watch, or drop
+  one on the watch or the terminal: it is uploaded
   to the container, and the phone installs it — its entry in the watch's
   app database, then its binary, resources and worker as the watch asks
   for them — and the watch starts it. `apps` lists what there is, and

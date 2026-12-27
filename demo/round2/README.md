@@ -14,7 +14,11 @@ just serve               # then pick "Pebble Round 2"
 ```
 
 It is worn as the other is: click it and use the arrow keys, touch its
-screen, drop a `.pbw` on it. The door's commands are the same, but for what
+screen. **Install app…**, below it, puts a `.pbw` of yours on it, as does
+dropping one on it; what came of that is said there. An app built for
+`gabbro` or `chalk` runs, if its SDK is no newer than the firmware: the
+watch refuses one that is, on its screen. What the app logs is in the
+board's panel, with the rest of its console. The door's commands are the same, but for what
 a real watch is not told:
 
 - `battery 20 charging`, `shake`, `light 5`, `motion 0 1000 0` and
