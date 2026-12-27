@@ -53,6 +53,8 @@ pub mod endpoint {
     pub const APP_FETCH: u16 = 0x1771;
     pub const PING: u16 = 0x07D1;
     pub const BLOB_DB: u16 = 0xB1DB;
+    pub const BLOB_DB_BACK: u16 = 0xB2DB;
+    pub const MUSIC: u16 = 0x0020;
     pub const PUT_BYTES: u16 = 0xBEEF;
 }
 
@@ -339,6 +341,9 @@ pub struct Phone {
     /// time as it was last told: seconds since 1970, and when.
     notified: u16,
     clock: Option<(u64, u64)>,
+    /// The zone it is in, once it has been told: minutes east of UTC, and
+    /// its name.
+    zone: Option<(i16, String)>,
     token: u16,
     /// What has come of what was asked, oldest first, and how many of
     /// those there have ever been.
@@ -449,6 +454,12 @@ impl Phone {
         self.stream.clear();
         self.stream_out.clear();
         self.introduce();
+        // A phone sets the time of a watch it meets, if it knows its zone.
+        if let (Some((utc, at)), Some((offset, zone))) = (self.clock, self.zone.clone()) {
+            if !self.jobs.iter().any(|job| matches!(job, Job::Time { .. })) {
+                self.jobs.push_front(Job::Time { utc, at, offset, zone });
+            }
+        }
         self.work(now);
     }
 
@@ -475,9 +486,16 @@ impl Phone {
     /// instant `now`; in the zone `offset` minutes east of UTC, called
     /// `zone` — `America/New_York`.
     pub fn set_time(&mut self, utc: u64, offset: i16, zone: &str, now: u64) {
-        self.clock = Some((utc, now));
-        self.jobs.push_back(Job::Time { utc, at: now, offset, zone: zone.chars().take(63).collect() });
+        self.set_clock(utc, now);
+        let zone: String = zone.chars().take(63).collect();
+        self.zone = Some((offset, zone.clone()));
+        self.jobs.push_back(Job::Time { utc, at: now, offset, zone });
         self.work(now);
+    }
+
+    /// Sets the phone's own clock.
+    pub fn set_clock(&mut self, utc: u64, now: u64) {
+        self.clock = Some((utc, now));
     }
 
     /// Installs an app, and has the watch start it.
@@ -704,8 +722,13 @@ impl Phone {
                 self.transferred(part, sent, cookie, phase, now);
             }
             // What the watch says of an app's state, and of the time, wants
-            // no answer.
-            (endpoint::APP_RUN_STATE | endpoint::TIME, _) => {}
+            // no answer; nor, from a phone that is playing nothing, does what
+            // it asks of the music.
+            (endpoint::APP_RUN_STATE | endpoint::TIME | endpoint::MUSIC, _) => {}
+            // What the watch has changed itself, a record at a time, and
+            // that there are no more: taken.
+            (endpoint::BLOB_DB_BACK, [command @ (0x08 | 0x09 | 0x0A), low, high, ..]) => self.send(endpoint::BLOB_DB_BACK, &[command | 0x80, *low, *high, 1]),
+            (endpoint::BLOB_DB_BACK, _) => {}
             _ => *self.unanswered.entry(endpoint).or_default() += 1,
         }
     }

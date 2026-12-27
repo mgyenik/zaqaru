@@ -32,7 +32,7 @@ pub(crate) const PS_PER_MS: u64 = 1_000_000_000;
 pub(crate) fn usage() -> ExitCode {
     eprintln!("usage: zaqaru-m0 <final.bin | firmware.elf> [--part stm32g031|stm32g070|stm32h753|pebble|…] [--core m0+|m7|m33] [--ms N] [--quiet]");
     eprintln!("                 [--udp PORT:TEXT] [--ping] [--nor FILE] [--keys USART:MS:HEX,…] [--frames DIR] [--every N] [--peek ADDR:LEN,…]");
-    eprintln!("                 [--install MS:APP.pbw] [--zone MS:MINUTES:NAME]");
+    eprintln!("                 [--install MS:APP.pbw] [--zone MS:MINUTES:NAME] [--phone MS:COMMAND] [--bond FILE] [--save-bond FILE]");
     eprintln!("                 [--extflash FILE] [--save-flash FILE] [--wall SECONDS] [--press MS:BUTTON:HELD_MS,…] [--touch MS:X:Y:HELD_MS,…] [--qemu MS:PROTOCOL:HEX,…]");
     eprintln!("       zaqaru-m0 serve <final.bin> [--part NAME] [--gdb ADDR] [--listen ADDR] [--archive ZIP] [--board FILE]");
     eprintln!("       zaqaru-m0 door [--listen ADDR] [--probe ADDR] [--archive ZIP] [--humility PATH]");
@@ -122,7 +122,8 @@ fn main() -> ExitCode {
     let mut frames_dir = None;
     let mut save_flash: Option<String> = None;
     let mut every: u64 = 35;
-    let mut pair: Option<u64> = None;
+    let mut asks: Vec<(u64, String)> = Vec::new();
+    let mut bond: Option<String> = None;
     let mut save_bond: Option<String> = None;
     let mut peeks: Vec<(u32, usize)> = Vec::new();
     let mut extflash = None;
@@ -236,10 +237,14 @@ fn main() -> ExitCode {
                 Some(zone) => zones.push(zone),
                 None => return usage(),
             },
-            // Its phone, for a Round 2: when it is asked to pair, and where
-            // the bond it is left with is kept.
-            "--pair" => match args.next().and_then(|v| v.parse().ok()) {
-                Some(at) => pair = Some(at),
+            // Something asked of a Round 2's phone, `2500:pair`; where the
+            // bond it is left with is kept, and one it has from before.
+            "--phone" => match args.next().as_deref().and_then(|v| v.split_once(':')).and_then(|(at, words)| Some((at.parse::<u64>().ok()?, words.to_string()))) {
+                Some(asked) => asks.push(asked),
+                None => return usage(),
+            },
+            "--bond" => match args.next() {
+                Some(path) => bond = Some(path),
                 None => return usage(),
             },
             "--save-bond" => match args.next() {
@@ -291,6 +296,17 @@ fn main() -> ExitCode {
         }
     }
     machine.set_wall_clock(wall_clock);
+    if let Some(path) = &bond {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| text.parse()) {
+            Ok(bond) => {
+                machine.ask_phone(|phone, _| phone.bond = Some(bond));
+            }
+            Err(e) => {
+                eprintln!("zaqaru-m0: {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let watch = machine.is_watch();
     let console_uart = machine.console_uart().unwrap_or(usize::MAX);
     let mut lines: [Vec<u8>; 4] = Default::default();
@@ -305,6 +321,8 @@ fn main() -> ExitCode {
     let mut phone_status = String::new();
     installs.sort();
     zones.sort();
+    asks.sort_by_key(|&(at, _)| at);
+    let mut asks = asks.into_iter().peekable();
     let (mut installs, mut zones) = (installs.into_iter().peekable(), zones.into_iter().peekable());
 
     let end = ms * PS_PER_MS;
@@ -376,8 +394,10 @@ fn main() -> ExitCode {
                 phone.set_time(utc, minutes, &name, machine.time);
             }
         }
-        if pair.take_if(|at| machine.time >= *at * PS_PER_MS).is_some() {
-            machine.ask_phone(|phone, _| phone.pair());
+        while let Some((_, words)) = asks.next_if(|(at, _)| machine.time >= *at * PS_PER_MS) {
+            if let Some(Err(e)) = machine.ask_phone(|phone, now| phone.command(&words, now)) {
+                println!("{:>10.3} ms  {e}", ms_at(machine.time));
+            }
         }
         if let Some(status) = machine.phone().map(|phone| phone.status()).filter(|status| *status != phone_status) {
             println!("{:>10.3} ms  {}", ms_at(machine.time), status.trim_end().replace('\n', "\n               "));

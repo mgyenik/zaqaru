@@ -687,7 +687,8 @@ impl Board {
     ///   sense (see [`armv6m::pebble::protocol`]); and `uart 1 feed…` bytes
     ///   as they are, to one of its UARTs;
     /// - `phone zone -300 America/New_York` has the watch's phone set its
-    ///   clock, to the board's own time, and its time zone; and `phone
+    ///   clock, to the board's own time, and its time zone; a Round 2's
+    ///   also takes what [`armv6m::ble::Central::command`] says; and `phone
     ///   install /uploads/app.pbw` has it install the app in that file of
     ///   the container's — which the kernel reads, and hands to
     ///   [`Board::install`].
@@ -923,10 +924,18 @@ impl Board {
                         // Unnamed, the zone is its offset and nothing more;
                         // named as the firmware's own table has it, the
                         // firmware keeps its daylight saving too.
-                        self.watch.phone.set_time(utc, minutes, name.first().copied().unwrap_or(""), now);
+                        let name = name.first().copied().unwrap_or("");
+                        if self.machine.ask_phone(|phone, now| phone.phone.set_time(utc, minutes, name, now)).is_none() {
+                            self.watch.phone.set_time(utc, minutes, name, now);
+                        }
                         Ok(())
                     }
-                    _ => Err(format!("phone `{}`: expected `zone MINUTES [NAME]`, or `install PATH`", rest.trim())),
+                    // A Round 2's is on the other end of its radio, and does
+                    // what one does.
+                    _ => self
+                        .machine
+                        .ask_phone(|phone, now| phone.command(rest, now))
+                        .unwrap_or_else(|| Err(format!("phone `{}`: expected `zone MINUTES [NAME]`, or `install PATH`", rest.trim()))),
                 }
             }
             "" => Ok(()),
@@ -942,7 +951,11 @@ impl Board {
         }
         let app = armv6m::phone::App::from_pbw(pbw, &armv6m::phone::ROUND_2_PLATFORMS)?;
         let now = self.machine.time;
-        self.watch.phone.install(app, now);
+        if self.machine.round_2().is_some() {
+            self.machine.ask_phone(|phone, now| phone.phone.install(app, now));
+        } else {
+            self.watch.phone.install(app, now);
+        }
         Ok(())
     }
 
@@ -1555,6 +1568,7 @@ impl Board {
             .enumerate()
             .map(|(n, name)| format!(r#"{{"name":{},"held":{}}}"#, quoted(name), self.watch.held >> n & 1 != 0))
             .collect();
+        let phone = self.machine.phone().map_or(&self.watch.phone, |by_air| &by_air.phone);
         format!(
             r#"{{"buttons":[{}],"touch":{},"vibrating":{},"buzzes":{},"light":{},"wall":{},"phone":{{"connected":{},"busy":{},"outcomes":{}}}}}"#,
             buttons.join(","),
@@ -1563,9 +1577,9 @@ impl Board {
             self.watch.buzzes,
             self.machine.backlight().unwrap_or(0),
             self.machine.wall_clock().unwrap_or(0),
-            self.watch.phone.connected(),
-            self.watch.phone.busy(),
-            self.watch.phone.outcomes_ever,
+            phone.connected(),
+            phone.busy(),
+            phone.outcomes_ever,
         )
     }
 
@@ -2636,7 +2650,11 @@ impl Board {
             .map(|(n, count)| format!("{} {count}", armv6m::scs::exception::name(n as u32)))
             .collect();
         let wired: String = m.wired().iter().map(|line| format!("wired       {line}\n")).collect();
-        let phone = if self.is_watch() { self.watch.phone.status() } else { String::new() };
+        let phone = match self.machine.phone() {
+            Some(phone) => phone.status(),
+            None if self.is_watch() => self.watch.phone.status(),
+            None => String::new(),
+        };
         let wired = wired + &phone + &self.console_text();
         format!(
             "board       {} (emulated {}), in the kernel\nimage       {}\nstate       {state}\ntime        {:.6} s simulated, {} instructions\nspeed       {}, managing {:.3}× the container's clock; {:.3} s of busy waits skipped\nclocks      {}\n{leds}\nfaults      {}\nexceptions  {}\n{wired}{network}",
@@ -3124,6 +3142,37 @@ mod tests {
         assert!(board.command("qemu 3 01").is_err());
         assert!(board.command("light dim").is_err());
         assert!(watch().command("light 20").is_err(), "the emulator board has no light sensor");
+    }
+
+    #[test]
+    fn a_round_2s_phone_is_on_the_other_end_of_its_radio() {
+        let mut board = watch();
+        board.machine = Machine::new(armv6m::part::Part::named("sf32lb52j").unwrap(), &[]).unwrap();
+        board.chip = "sf32lb52j".into();
+        let status = |board: &Board| board.machine.phone().unwrap().status();
+        assert!(status(&board).contains("not paired with the watch"), "{}", status(&board));
+        for (line, then) in [
+            ("phone pair", "looking for the watch, to pair with it"),
+            ("phone away", "out of the watch's reach"),
+            ("phone near", "looking for the watch"),
+            ("phone off", "its Bluetooth is off"),
+            ("phone on", "looking for the watch"),
+            ("phone forget", "not paired with the watch"),
+        ] {
+            board.command(line).unwrap_or_else(|why| panic!("{line}: {why}"));
+            assert!(status(&board).contains(then), "{line}: {}", status(&board));
+        }
+        assert!(board.command("phone hours 13").is_err());
+        assert!(board.command("phone").is_err());
+        // What it is to do it keeps until it meets the watch, and the page
+        // is told of that phone, not of the one the emulator board has.
+        assert!(board.json().contains(r#""phone":{"connected":false,"busy":false"#), "{}", board.json());
+        for line in ["phone notify Ada: The kettle is on", "phone hours 24", "phone zone 330 Asia/Kolkata"] {
+            board.command(line).unwrap_or_else(|why| panic!("{line}: {why}"));
+        }
+        assert!(board.json().contains(r#""phone":{"connected":false,"busy":true"#), "{}", board.json());
+        assert!(!board.watch.phone.busy());
+        assert!(watch().command("phone pair").is_err(), "the emulator board's phone has no radio");
     }
 
     #[test]

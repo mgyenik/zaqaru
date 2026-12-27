@@ -185,6 +185,26 @@ impl Default for Central {
 }
 
 impl Central {
+    /// Does as it is told, in words: `pair`, `forget`; `on`, `off`; `away`,
+    /// out of the watch's reach, and `near`; `notify FROM: TEXT`; and
+    /// `hours 12` or `24`.
+    pub fn command(&mut self, words: &str, now: u64) -> Result<(), String> {
+        let (verb, rest) = words.trim().split_once(' ').unwrap_or((words.trim(), ""));
+        match (verb, rest.trim()) {
+            ("pair", "") => self.pair(),
+            ("forget", "") => self.forget(),
+            ("on" | "off", "") => self.turn(verb == "on"),
+            ("away" | "near", "") => self.near = verb == "near",
+            ("hours", hours @ ("12" | "24")) => self.phone.set_hours(hours == "24", now),
+            ("notify", said) if !said.is_empty() => {
+                let (from, text) = said.split_once(": ").unwrap_or((said, ""));
+                self.phone.notify(from, text, now);
+            }
+            _ => return Err(format!("phone `{}`: expected `pair`, `forget`, `on`, `off`, `away`, `near`, `notify FROM: TEXT`, `hours 12|24`, `zone MINUTES [NAME]` or `install PATH`", words.trim())),
+        }
+        Ok(())
+    }
+
     /// Seeks the watch, to pair with it anew.
     pub fn pair(&mut self) {
         self.bond = None;

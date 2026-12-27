@@ -1155,7 +1155,11 @@ impl Machine {
     pub fn set_wall_clock(&mut self, seconds: u64) {
         match &mut self.bus.soc {
             crate::bus::Soc::Pebble(soc) => soc.set_wall(seconds, self.time),
-            crate::bus::Soc::Sf32(soc) => soc.set_wall(seconds, self.time),
+            crate::bus::Soc::Sf32(soc) => {
+                soc.set_wall(seconds, self.time);
+                // Its phone's clock is right.
+                soc.ask_phone(self.time, |phone| phone.phone.set_clock(seconds, self.time));
+            }
             _ => {}
         }
     }

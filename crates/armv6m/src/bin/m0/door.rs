@@ -179,13 +179,15 @@ const ROUND_2_TITLE: &[u8] = b"\x1b]0;Pebble Round 2 \xe2\x80\x94 Pebble OS on t
 
 const ROUND_2_BANNER: &str = "\
 A Pebble Round 2: its SF32LB52J, its sensors and its power chip, running
-the watch's own firmware, emulated in zaqaru's kernel.
+the firmware it ships with, emulated in zaqaru's kernel, and a phone it is
+paired with over Bluetooth.
 Click its screen and use the arrow keys, or touch it; here, try `press
-select`, `notify`, `battery 20 charging`, or `pbl help` for its firmware's
-own console; `help` for more.
+select`, `notify Ada: The kettle is on`, `phone away` or `battery 20
+charging`; `help` for more.
 ";
 
-const WATCH_HELP: &str = "\
+/// What a watch is worn with: its buttons, its screen and its battery.
+const WATCH_HANDS: &str = "\
     press NAME [MS]         press a button — back, up, select or down — and
                             let it go after MS milliseconds (100 if not
                             said; 700 is a long press)
@@ -201,16 +203,43 @@ const WATCH_HELP: &str = "\
                             wrist is: wakes the backlight
     battery PCT [charging]  what the battery says it holds, and whether the
                             charger is on
+";
+
+/// What a Round 2's own sensors measure, and what its phone does.
+const ROUND_2_WORLD: &str = "\
     light LUX               how bright it is around a Round 2: its own
                             light sensor measures it
     motion X Y Z            which way up a Round 2 is held, in thousandths
                             of g: `0 0 1000` lies on a table
+    phone on|off            the phone's Bluetooth, which the watch is
+                            paired with: the launcher's Settings row shows
+                            whether it is connected
+    phone away|near         take the phone out of the watch's reach, or
+                            bring it back: the watch finds it again itself
+    phone pair, forget      pair with the watch anew, with its Settings,
+                            Bluetooth, open — it shows a number, which its
+                            top button accepts — or forget it
+    notify [FROM: TEXT]     a notification, sent by the phone
+    hours 12|24             the clock's style, as set on the phone
+";
+
+/// What the emulator board's firmware is told over its serial lines.
+const EMULATOR_WORLD: &str = "\
     phone on|off            whether a phone is connected: the launcher's
-                            Settings row shows it. (Emulator board only)
-    hours 12|24             the clock's style, where the time is written.
-                            (Emulator board only: a Round 2 has Settings)
+                            Settings row shows it.
+    hours 12|24             the clock's style, where the time is written
     notify                  a notification, as a phone sends one
     alarm                   an alarm, ringing
+    pbl COMMAND             a line for the firmware's own console, and what
+                            it says: `pbl help`, `pbl pebble version`,
+                            `pbl pebble app list`
+    qemu PROTOCOL HEX       any other frame of the emulator's serial
+                            protocol: its number, and its payload — steps
+                            (12), a timeline peek (10)
+";
+
+/// What either watch's phone does, and the board's clock.
+const WATCH_BENCH: &str = "\
     zone MINUTES [NAME]     have the watch's phone set its clock and its
                             time zone: so many minutes east of UTC, and
                             its name — `zone -300 America/New_York` —
@@ -221,12 +250,6 @@ const WATCH_HELP: &str = "\
     install NAME            have the watch's phone install an app — a
                             .pbw `apps` lists, or one you uploaded (drop
                             it on this terminal) — and the watch start it
-    pbl COMMAND             a line for the firmware's own console, and what
-                            it says: `pbl help`, `pbl pebble version`,
-                            `pbl pebble app list`
-    qemu PROTOCOL HEX       any other frame of the emulator's serial
-                            protocol: its number, and its payload — steps
-                            (12), a timeline peek (10)
     clock                   the board's simulated time, and its speed
     speed X                 run simulated time at X times real time — 0.1,
                             1, 10 — or `speed max`
@@ -274,7 +297,11 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
         match words.first().map(String::as_str) {
             None => {}
             Some("exit" | "quit" | "logout") => break,
-            Some("help") => out.write_all(if door.watch { WATCH_HELP } else { HELP }.as_bytes())?,
+            Some("help") if door.watch => {
+                let world = if door.round_2 { ROUND_2_WORLD } else { EMULATOR_WORLD };
+                out.write_all([WATCH_HANDS, world, WATCH_BENCH].concat().as_bytes())?;
+            }
+            Some("help") => out.write_all(HELP.as_bytes())?,
             // A watch's buttons and screen, held and let go as the page
             // sends them: quiet, as typing is.
             Some(verb @ ("button" | "touch" | "qemu")) if words.len() > 1 => {
@@ -283,7 +310,7 @@ fn session(stream: TcpStream, door: &FrontDoor) -> std::io::Result<()> {
                 }
             }
             Some(verb @ ("press" | "tap" | "swipe" | "shake" | "battery" | "phone" | "hours" | "notify" | "alarm" | "zone" | "pbl" | "apps" | "install" | "light" | "motion")) if door.watch => {
-                let said = match watch_command(verb, &words[1..]) {
+                let said = match if door.round_2 { round_2_command(verb, &words[1..]) } else { watch_command(verb, &words[1..]) } {
                     Ok(said) => said,
                     Err(why) => why,
                 };
@@ -461,6 +488,39 @@ fn watch_command(verb: &str, args: &[String]) -> Result<String, String> {
             tell(&frame_for(verb, args)?)?;
             Ok(format!("told the watch: {verb} {}", args.join(" ")).trim_end().to_string())
         }
+    }
+}
+
+/// The same for a Round 2, whose shipped firmware has no console to type
+/// at: what reaches it from outside comes from its phone, by radio.
+fn round_2_command(verb: &str, args: &[String]) -> Result<String, String> {
+    const PHONE: &str = "phone on|off|away|near|pair|forget: its Bluetooth, on or off; in the watch's reach or out of it; to pair with the watch again, or forget it";
+    match (verb, args) {
+        ("phone", [what]) if matches!(what.as_str(), "on" | "off" | "away" | "near" | "forget") => {
+            tell(&format!("phone {what}"))?;
+            Ok(match what.as_str() {
+                "on" | "off" => format!("the phone's Bluetooth is {what}"),
+                "forget" => "the phone has forgotten the watch, which has not forgotten it: its Settings, Bluetooth, can".to_string(),
+                _ => format!("the phone is {}", if what == "near" { "near the watch" } else { "out of the watch's reach, as it notices in a few seconds" }),
+            })
+        }
+        ("phone", [what]) if what == "pair" => {
+            tell("phone pair")?;
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Some(line) = console_now()?.lines().find(|line| line.starts_with("phone: pairing: ")) {
+                    return Ok(line.to_string());
+                }
+            }
+            Err("the phone does not find the watch, which takes a new one only with its Settings, Bluetooth, open".into())
+        }
+        ("phone", _) => Err(PHONE.into()),
+        ("hours", [hours]) if hours == "12" || hours == "24" => phone(&format!("phone hours {hours}")),
+        ("hours", _) => Err("hours 12|24: the clock's style".into()),
+        ("notify", []) => phone("phone notify Ada: The kettle is on"),
+        ("notify", words) => phone(&format!("phone notify {}", words.join(" ").replace(['\n', '\r'], " "))),
+        ("alarm" | "pbl", _) => Err(format!("{verb}: a Round 2's shipped firmware has no console to type at{}", if verb == "alarm" { "; its Alarms app sets one" } else { "" })),
+        _ => watch_command(verb, args),
     }
 }
 
