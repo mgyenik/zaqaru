@@ -1736,11 +1736,12 @@ impl Board {
             armv6m::ltdc::Pixels::Rgb(rgb) => ("rgb", String::new(), base64(rgb)),
         };
         format!(
-            r#"{{"frame":{frames},"width":{},"height":{},"round":{},"watch":{},"buzzes":{},"light":{},"format":"{format}","palette":"{palette}","pixels":"{pixels}"}}"#,
+            r#"{{"frame":{frames},"width":{},"height":{},"round":{},"watch":{},"hears":{},"buzzes":{},"light":{},"format":"{format}","palette":"{palette}","pixels":"{pixels}"}}"#,
             screen.width,
             screen.height,
             self.machine.screen_is_round(),
             self.is_watch(),
+            self.machine.round_2().is_some(), // its microphone is the host's to fill
             self.watch.buzzes,
             self.machine.backlight().unwrap_or(0)
         )

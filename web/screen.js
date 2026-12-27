@@ -193,7 +193,7 @@ export class ScreenView {
 
   /// The board is a watch: its shape, its buttons beside its screen, and
   /// what the panel says of itself.
-  becomeWatch(round) {
+  becomeWatch(round, hears) {
     this.watch = true;
     // A watch is told its time zone by its phone, and the bench is this
     // one's: the zone here, by its offset and — for its daylight saving,
@@ -237,7 +237,7 @@ export class ScreenView {
           const { ok, text } = await this.phone(entry[1]);
           this.say(text, ok ? "ok" : "failed");
         };
-        if (this.talk) this.talks(buttons);
+        if (this.talk && hears) this.talks(buttons);
       }
       const [button, input] = [row.querySelector("button"), row.querySelector("input")];
       this.said = row.querySelector(".watch-said");
@@ -401,8 +401,8 @@ export class ScreenView {
     }
   }
 
-  draw({ frame, width, height, format, palette, pixels, watch = false, round = false, buzzes = 0, light = 100 }) {
-    if (watch && !this.watch) this.becomeWatch(round);
+  draw({ frame, width, height, format, palette, pixels, watch = false, round = false, hears = false, buzzes = 0, light = 100 }) {
+    if (watch && !this.watch) this.becomeWatch(round, hears);
     // The motor has run since the last frame: the watch is seen to buzz.
     if (buzzes > this.buzzes) {
       this.canvas.classList.remove("buzz");
