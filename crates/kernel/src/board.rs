@@ -317,6 +317,9 @@ pub struct Watch {
     /// What is to be done to it, soonest first, and when in the board's
     /// time: a press or a swipe, whose timing is the watch's to judge.
     playing: VecDeque<(u64, Act)>,
+    /// Each button, and last the finger, as whoever is wearing the watch
+    /// has it: whether it is down, and when it last changed, or is to.
+    worn: [(bool, Option<u64>); armv6m::pebble::BUTTONS.len() + 1],
     /// Whether the firmware has the vibration motor on, by what it last
     /// said.
     pub vibrating: bool,
@@ -339,6 +342,10 @@ enum Act {
     Button(u8, bool),
     Touch(Option<(u16, u16)>),
 }
+
+/// The shortest a watch's button is down for, or up between presses, in the
+/// board's time.
+const QUICKEST_PRESS: u64 = 60_000_000_000;
 
 /// How long the machine runs at a time while the phone has work: each of
 /// its frames waits for the watch to acknowledge the last, and a step of
@@ -858,7 +865,7 @@ impl Board {
             }
             "button" | "touch" => {
                 let act = self.act_of(line)?;
-                self.act(act);
+                self.wear(act);
                 Ok(())
             }
             "play" => {
@@ -1010,6 +1017,33 @@ impl Board {
             }
             _ => Err(format!("`{verb}`: a `button` or a `touch` is played")),
         }
+    }
+
+    /// Does what the wearer does as it comes, but no faster than a hand
+    /// would: both ends of a press that was held up on its way here arrive
+    /// at once, and the firmware, which looks at its buttons every few
+    /// milliseconds, would never see it.
+    fn wear(&mut self, act: Act) {
+        let (which, down) = match act {
+            Act::Button(pin, down) => (usize::from(pin), down),
+            Act::Touch(at) => (armv6m::pebble::BUTTONS.len(), at.is_some()),
+        };
+        let now = self.machine.time;
+        let (was, changed) = self.watch.worn[which];
+        let due = match changed {
+            // A finger moved, or lifted twice.
+            Some(changed) if was == down => changed.max(now),
+            Some(changed) => (changed + QUICKEST_PRESS).max(now),
+            None => now,
+        };
+        if was != down {
+            self.watch.worn[which] = (down, Some(due));
+        }
+        if due <= now {
+            return self.act(act);
+        }
+        self.watch.playing.push_back((due, act));
+        self.watch.playing.make_contiguous().sort_by_key(|&(due, _)| due);
     }
 
     fn act(&mut self, act: Act) {
@@ -3252,6 +3286,7 @@ mod tests {
         let mut board = watch();
         board.command("button select down").unwrap();
         board.command("button back down").unwrap();
+        board.machine.time += QUICKEST_PRESS;
         board.command("button select up").unwrap();
         assert_eq!(board.watch.held, 0b0001);
         assert_eq!(board.machine.ports()[0].0, 0b0001, "the pin is what the firmware reads");
@@ -3259,6 +3294,7 @@ mod tests {
         assert!(board.command("button back sideways").is_err());
         board.command("touch 130 200").unwrap();
         assert_eq!(board.watch.touching, Some((130, 200)));
+        board.machine.time += QUICKEST_PRESS;
         board.command("touch up").unwrap();
         assert_eq!(board.watch.touching, None);
         assert!(board.command("touch here").is_err());
@@ -3304,6 +3340,33 @@ mod tests {
         }
         assert!(board.watch.playing.is_empty(), "all of it or none");
         assert!(board_running(&[], &[]).command("play 0 touch 1 1").is_err());
+    }
+
+    #[test]
+    fn a_press_whose_ends_arrive_together_is_still_a_press() {
+        let flash = watch().machine.bus.flash_base;
+        let image: Vec<u8> = [0x2000_2000, flash + 9, 0xE7FE_E7FE].into_iter().flat_map(u32::to_le_bytes).collect();
+        const MS: u64 = 1_000_000_000;
+        let mut board = watch();
+        board.machine = Machine::new(armv6m::part::PEBBLE, &image).unwrap();
+        // Twice, and a tap, before the board has run at all.
+        for line in ["button up down", "button up up", "button up down", "button up up", "touch 9 9", "touch 8 8", "touch up"] {
+            board.command(line).unwrap();
+        }
+        let mut seen = Vec::new();
+        while board.machine.time < 300 * MS {
+            board.run_to(board.machine.time + 5 * MS);
+            seen.push((board.watch.held != 0, board.watch.touching.is_some()));
+        }
+        let changes = |of: fn(&(bool, bool)) -> bool| seen.windows(2).filter(|pair| of(&pair[0]) != of(&pair[1])).count();
+        assert_eq!((changes(|s| s.0), changes(|s| s.1)), (3, 1), "down, up, down, up; and a finger, lifted: {seen:?}");
+        assert!(seen[..10].iter().all(|&(held, touched)| held && touched));
+        // One that takes as long as a press does is as it was made.
+        board.command("button up down").unwrap();
+        assert!(board.watch.held != 0);
+        board.run_to(board.machine.time + 200 * MS);
+        board.command("button up up").unwrap();
+        assert_eq!(board.watch.held, 0);
     }
 
     #[test]
