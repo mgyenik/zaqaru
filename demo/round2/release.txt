@@ -1,0 +1,9 @@
+# What a Pebble Round 2 (getafix, DVT2) runs, as its makers publish it: a
+# file's sha256, and where it is. The firmware with its resources, the same
+# as the flash has it, its ELF for the debugger, the recovery firmware, and
+# the bootloader.
+db5da275db4afb08c8d0d092a00c592f361427e532e8949ad6238bd4c5b30852 https://github.com/coredevices/PebbleOS/releases/download/v4.48.4/normal_getafix_dvt2_v4.48.4_slot0.pbz
+a5a718fc5e6466859f0cc243b02ea68cfe594a887f60b851307c977112585a16 https://github.com/coredevices/PebbleOS/releases/download/v4.48.4/firmware_getafix_dvt2_v4.48.4_slot0.hex
+6002257780d0348f40ce910be096fe0fdc5cb597edae09fd8f29a5c5f8ddd055 https://github.com/coredevices/PebbleOS/releases/download/v4.48.4/firmware_getafix_dvt2_v4.48.4_slot0.elf
+c1de4c4c400e5554465d1ffcdc567e3a76cb2ff76f07df374023b3cc8cf9cdbd https://github.com/coredevices/PebbleOS/releases/download/v4.48.4/prf_getafix_dvt2_v4.48.4.hex
+4d486c6760c276bd8062a4b72639521600b6f31053a0e9473e99cc7705d3566d https://github.com/coredevices/pblboot/releases/download/v0.9.21/pblboot-pr2-v0.9.21.hex

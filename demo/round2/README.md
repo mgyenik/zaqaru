@@ -1,11 +1,12 @@
 # A Pebble Round 2 itself, on the bench
 
-Pebble OS as it is built for the watch — `getafix@dvt2`, the Round 2's own
-board — running on a model of the watch's own hardware: SiFli's SF32LB52J,
-and the parts wired to it. [`demo/pebble`](../pebble/README.md) runs the
-same system on the board Pebble OS has for emulators, whose devices were
-designed to be emulated. Here the drivers are the ones on a wrist, and
-what they drive is modelled register by register.
+The software a Pebble Round 2 ships with — the bootloader, Pebble OS
+v4.48.4, its resources and the recovery firmware, byte for byte as their
+makers publish them — running on a model of the watch's own hardware:
+SiFli's SF32LB52J, and the parts wired to it. [`demo/pebble`](../pebble/README.md)
+runs Pebble OS on the board it has for emulators, whose devices were
+designed to be emulated, from a build with a console. Here the firmware is
+the one on a wrist, and what it drives is modelled register by register.
 
 ```sh
 just demos round2        # or: python3 web/demo_build.py --demo round2
@@ -19,8 +20,11 @@ a real watch is not told:
 - `battery 20 charging`, `shake`, `light 5`, `motion 0 1000 0` and
   `temperature 31` change the world around the watch, and its own power
   chip, accelerometer and light sensor measure it.
-- `phone on` and `hours 24` are the emulator's; here the first is the
-  radio's business and the second is in the watch's Settings.
+- `phone off`, `phone away`, `notify Ada: The kettle is on`, `hours 24`,
+  `zone` and `install` are done by a phone the watch is paired with, over
+  Bluetooth.
+- `alarm` and `pbl` are not here: they type at the firmware's console, and
+  what ships has none. The watch's own Alarms app sets an alarm.
 
 ## What is emulated
 
@@ -38,41 +42,51 @@ a real watch is not told:
 | LIS2DW12 accelerometer, MMC5603 compass, W1160 light sensor | registers, FIFO and interrupts |
 | nPM1300 power chip and battery | voltage, current, charging, temperature |
 | AW86225 motor driver | when it plays |
-| Bluetooth | a controller, at HCI: it advertises, and nothing connects |
+| Bluetooth | a controller, at HCI, its link, and a phone at the other end |
 
-Not here: a phone over Bluetooth. The controller answers the firmware's
-commands and the watch advertises, but there is no radio for anyone to
-hear it with. The bench's phone speaks Pebble Protocol on the firmware's
-console instead, a transport the firmware has for its developers: the
-watch counts it as its phone, shows it connected, and takes its time and
-its apps from it. Nor is there sound: the microphone hears silence, and the speaker's
-samples go nowhere.
+The phone finds the watch as it advertises, connects, pairs with it by
+comparing six digits, encrypts what they say, and speaks Pebble Protocol
+over the GATT service the watch looks for on one. It sets the time, sends
+notifications, sets the clock's style and installs apps, and does no more
+of what the Pebble app does. The packets are modelled, not the radio waves:
+none is lost but by the phone being away.
+
+Not here is sound: the microphone hears silence, and the speaker's samples
+go nowhere.
 
 The model is made from Pebble OS's drivers and the parts' data sheets, and
 has not been compared with a watch. What the firmware never does with a
 register, the model may have wrong.
 
-## What is left out of the firmware
+## The software, and its licenses
 
-Two files in Pebble OS's tree are licensed by their makers for use only
-with their own chips: the patch to the ROM of the chip's second processor,
-which runs its Bluetooth controller, and the touch controller's firmware.
-The build puts the headers in `stand-in/` in their places, so neither is
-in the image, and neither was read to write the model: that processor and
-that controller run no code here, and are modelled from the firmware's
-side of them. Everything else in the image is Pebble OS as its own build
-makes it, but that its logs are text (`CONFIG_LOG_HASHED=n`), where a
-watch's are numbers for a tool to look up.
+`release.txt` names each file and its sha256; the build fetches them from
+their makers' releases on GitHub, refuses one that differs, and changes
+nothing in them. The flash table is made here, as Pebble OS's own build
+makes it, since a release has none.
+
+Pebble OS and its bootloader are open source. Within the firmware are two
+pieces that are not, which their makers license for use only with their
+own chips: a patch to the ROM of the chip's second processor, which runs
+its Bluetooth controller, and the touch controller's firmware. Here they
+are bytes the firmware copies: neither is run, and neither was read to
+write the model, which has that processor and that controller from the
+firmware's side of them. So neither they nor what this builds is in this
+repository, and **what this builds is not to be published**: whoever wants
+it builds it.
 
 ## What the build does
 
-`build.sh` builds Pebble OS in its own container, lays its bootloader,
-flash table, firmware and resources out as the watch's flash has them
-(`image.py`), and turns the watch on once: a new one formats twenty
-megabytes of file system, which takes a few seconds of the watch's time
-and rather more of ours. The flash that leaves is what the demo starts
-from. Then it is baked, and checked, as the other is, by
-`demo/pebble/check.mjs`.
+`build.sh` lays those files out as the watch's flash has them (`image.py`)
+and turns the watch on once: a new one formats twenty megabytes of file
+system, and has yet to meet its phone, so the phone seeks it, and the
+watch's top button is pressed to accept. The flash that leaves, and the
+phone's half of the bond, are what the demo starts from. Then it is baked,
+and checked by `check.mjs`: with its buttons, its screen and its phone, as
+there is no console to ask.
+
+`bench.pbw`, the app that installs, is [`demo/pebble/app`](../pebble/app)
+built with v4.48.4's SDK: an app built with a later one is refused.
 
 ## Without a page
 
@@ -82,4 +96,6 @@ zaqaru-m0 flash.bin --part sf32lb52j --ms 6000 --press 2000:down:80 \
 ```
 
 `--save-flash FILE` keeps the flash as the run left it, to start from
-again; `--keys 1:4000:68656c700d` types `help` at the console.
+again. `--phone MS:COMMAND` asks something of the phone — `pair`, `away`,
+`notify FROM: TEXT` — and `--save-bond FILE` and `--bond FILE` keep what it
+knows of the watch.

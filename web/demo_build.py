@@ -24,8 +24,8 @@ HUBRIS_COMMIT = "948b315b374466758e20fa304d994b9788c2ba84"
 WAD_URL = os.environ.get("ZAQARU_DOOM_WAD_URL", "https://github.com/akesling/zaqaru/releases/download/doom1-wad-1.9/doom1.wad")
 WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
 
-# The Pebble OS the watch demos are built from: for its own emulator board,
-# and for the Round 2 itself.
+# The Pebble OS the emulator board's demo is built from. The Round 2's is
+# the one its makers publish (demo/round2/release.txt).
 PEBBLEOS_REMOTE = os.environ.get("ZAQARU_PEBBLEOS_REMOTE", "https://github.com/coredevices/PebbleOS.git")
 PEBBLEOS_COMMIT = "3f314b77edf02cae0e137239755768fbc44ad6f1"
 
@@ -95,9 +95,11 @@ def inputs(repo, demo="django"):
     elif demo in ("pebble", "round2"):
         # The container zaqaru itself is built in is the Hubris bench's.
         paths.add(repo / "demo/hubris/builder.Dockerfile")
-        directories.append("demo/pebble")
         if demo == "round2":
             directories.append("demo/round2")
+            paths.add(repo / "demo/pebble/watch.mjs")
+        else:
+            directories.append("demo/pebble")
     else:
         directories.append("demo/hubris")
         if demo == "doom":
@@ -113,7 +115,7 @@ def inputs(repo, demo="django"):
         record["hubris"] = HUBRIS_COMMIT
     if demo == "doom":
         record["doom1.wad"] = digest(wad(repo))
-    if demo in ("pebble", "round2"):
+    if demo == "pebble":
         record["pebbleos"] = PEBBLEOS_COMMIT
     return record
 
@@ -179,8 +181,10 @@ def pebbleos_checkout(repo):
 def build_command(repo, out, demo):
     if demo in ("django", "jupyter"):
         return ["sh", str(repo / "web/demo-build.sh"), str(out), demo], {}
-    if demo in ("pebble", "round2"):
-        return ["sh", str(repo / f"demo/{demo}/build.sh"), str(pebbleos_checkout(repo)), str(out)], {}
+    if demo == "round2":
+        return ["sh", str(repo / "demo/round2/build.sh"), str(repo / "target-demo/round2"), str(out)], {}
+    if demo == "pebble":
+        return ["sh", str(repo / "demo/pebble/build.sh"), str(pebbleos_checkout(repo)), str(out)], {}
     hubris = str(hubris_checkout(repo))
     # The bench's replay and idle checks take minutes each; the launcher
     # checks that the bench answers.
@@ -219,7 +223,7 @@ def main():
                 continue
             status = build(repo, output(repo, demo), demo, args.rebuild)
             # The board demos need Hubris's toolchain as well, or Pebble
-            # OS's build container: without it, the others are still
+            # OS's build container, or its release: without it, the others are still
             # served, and the page leaves them out.
             if status and demo in ("hubris", "doom", "pebble", "round2"):
                 print(f"The {demo} demo did not build; serving the others without it.", flush=True)

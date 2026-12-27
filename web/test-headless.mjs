@@ -48,15 +48,20 @@ const said = async (...args) => {
 };
 const json = async (...args) => JSON.parse(await said(...args, "--max", "0"));
 
+/// How the watch shows it is up: on its console, or, as a Round 2's shipped
+/// firmware has none, by finding its phone.
+const up = demo === "round2" ? { field: "watch.phone.connected", op: "==", value: "true" } : { field: "serial", op: "contains", value: "Starting Launcher" };
+
 /// Everything a tool does, on session `id`.
 async function tools(id) {
-  await until(`${id}'s launcher`, async () => /Starting Launcher/.test(await said("read", id, "board", "--field", "serial", "--max", "0")));
-  const found = await json("find", id, "board", "--field", "serial", "--op", "contains", "--value", "Starting Launcher");
-  assert.ok(found.found && !found.was.includes("Starting Launcher"));
+  const seen = async (...at) => (await said("read", id, "board", "--field", up.field, ...at, "--max", "0")).includes(up.value);
+  await until(`${id}'s watch to be up`, () => seen());
+  const found = await json("find", id, "board", "--field", up.field, "--op", up.op, "--value", up.value);
+  assert.ok(found.found && !String(found.was).includes(up.value));
   // The instant found is the first: it is so there, and not a little before.
   const at = found.at.board_ps;
-  assert.match(await said("read", id, "board", "--field", "serial", "--at", `${at}ps`, "--max", "0"), /Starting Launcher/);
-  assert.doesNotMatch(await said("read", id, "board", "--field", "serial", "--at", `${at - 2e8}ps`, "--max", "0"), /Starting Launcher/);
+  assert.ok(await seen("--at", `${at}ps`));
+  assert.ok(!(await seen("--at", `${at - 2e8}ps`)));
   assert.equal((await debug("find", id, "board", "--field", "faults", "--op", ">", "--value", "1000", "--to", "5s")).code, 2);
 
   await said("do", id, "speed", "1");
