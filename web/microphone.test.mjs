@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Microphone } from "./microphone.js";
 import { decodeFrames } from "./speex/speex.js";
+import { textOf } from "./words.js";
 
 const path = (...segments) => segments.map((segment) => new TextEncoder().encode(segment));
 const ask = (microphone, most) => microphone.read(path("services", "microphone", "pending", String(most)));
@@ -41,4 +42,9 @@ test("the decoder takes a session's frames, and says what is not Speex", async (
   assert.equal(sound.length, 960);
   assert.ok(sound.every((sample) => Math.abs(sample) < 0.01));
   await assert.rejects(decodeFrames(new Uint8Array([4, 255, 255, 255, 255]), exports));
+});
+
+test("a speech model's pieces are text", () => {
+  assert.equal(textOf(["▁Caf", "<0xC3>", "<0xA9>", "▁at", "▁7", "."]), "Café at 7.");
+  assert.equal(textOf([]), "");
 });

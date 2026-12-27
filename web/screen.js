@@ -256,7 +256,21 @@ export class ScreenView {
   /// phone heard of it.
   talks(row) {
     row.insertAdjacentHTML("beforeend", `<button type="button" class="watch-talk" title="hold it, and talk: the watch hears your microphone while it listens — to a reply by voice, say">Hold to talk</button>
-      <button type="button" class="watch-heard" hidden>Play what it heard</button>`);
+      <button type="button" class="watch-heard" hidden>Play what it heard</button>
+      <button type="button" class="watch-words" hidden title="fetches a small speech model, once, and runs it in this page: your voice stays on this computer">Understand speech (47 MB)</button>`);
+    const words = row.querySelector(".watch-words");
+    this.talk.understands().then((does) => (words.hidden = does), () => {});
+    words.onclick = async () => {
+      words.disabled = true;
+      try {
+        await this.talk.learn((part) => this.say(`fetching the speech model: ${Math.floor(100 * part)}%`, "busy"));
+        words.hidden = true;
+        this.say("what you say to the watch is now made out, in this page", "ok");
+      } catch (error) {
+        this.say(`the speech model: ${error.message ?? error}`, "failed");
+      }
+      words.disabled = false;
+    };
     const button = row.querySelector(".watch-talk");
     let held = false;
     const set = async (down) => {

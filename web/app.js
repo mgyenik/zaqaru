@@ -31,6 +31,7 @@ function tellShell(message) {
 // the request came in and shows everything.
 
 import { Talk } from "./microphone.js";
+import { Words } from "./words.js";
 import { decodeFrames } from "./speex/speex.js";
 import { request as requestUsb } from "./usb.js";
 import * as bench from "./bench.js";
@@ -1050,7 +1051,7 @@ function makeScreenPanel() {
   element.innerHTML = `<h2><span class="path">screen</span> — the panel on the board's LTDC; click it to type at the board</h2><div class="body"></div>`;
   $("panels").prepend(element);
   equipPanel(element);
-  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), phone: (line) => installer.ask(line), talk: new Talk((message) => worker.postMessage({ type: "microphone", ...message })), worn: takeLiveApp });
+  screenView = new ScreenView(element.querySelector(".body"), { read, type: boardControl, live: () => boardTime === null && playing !== null, ask: askPixel, zone: !sessionId, install: (file) => installer.install(file), phone: (line) => installer.ask(line), talk: pageTalk, worn: takeLiveApp });
   const companion = document.createElement("div");
   companion.className = "companion";
   companion.hidden = true;
@@ -1233,8 +1234,27 @@ function companionLine(line) {
   worker.postMessage({ type: "write", id: companionId, data: line + "\n" });
 }
 
-/// What a watch's phone has heard of a dictation: kept to be played.
-async function dictated({ dictated: session, frames }) {
+/// What makes out the words said to a watch, and what hears them said.
+let learning = () => {};
+const words = new Words((part) => learning(part));
+class PageTalk extends Talk {
+  async start() {
+    words.load().catch(() => {}); // from the browser's cache, if it is there
+    return super.start();
+  }
+  understands() {
+    return Words.kept();
+  }
+  learn(progress) {
+    learning = progress;
+    return words.load(true);
+  }
+}
+const pageTalk = new PageTalk((message) => worker.postMessage({ type: "microphone", ...message }));
+
+/// What a watch's phone has heard of a dictation: kept to be played, and its
+/// words, if the phone waits for them, made out and told it.
+async function dictated({ dictated: session, frames, wanted }) {
   const sound = await decodeFrames(Uint8Array.from(atob(frames), (c) => c.charCodeAt(0)));
   window.zaqaruHeard = { session, sound };
   screenView?.heard(() => {
@@ -1246,6 +1266,15 @@ async function dictated({ dictated: session, frames }) {
     source.onended = () => context.close();
     source.start();
   });
+  if (!wanted) return;
+  try {
+    const said = await words.of(session, sound);
+    if (said === null) return screenView?.say("the phone heard you, but nothing here makes out words yet: click Understand speech", "failed");
+    companionLine(`heard ${session} ${said}`);
+    screenView?.say(said ? `the phone made out: ${said}` : "the phone made out no words", said ? "ok" : "failed");
+  } catch (error) {
+    screenView?.say(`the speech model: ${error.message ?? error}`, "failed");
+  }
 }
 
 /// What installs an app on a watch: see `install.js`.

@@ -108,7 +108,7 @@ export class Talk {
   }
 
   async open() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false } });
+    // Ready before the microphone is open, or the first word is missed.
     const context = new AudioContext({ sampleRate: RATE });
     const module = URL.createObjectURL(new Blob([TAP], { type: "text/javascript" }));
     try {
@@ -116,10 +116,17 @@ export class Talk {
     } finally {
       URL.revokeObjectURL(module);
     }
+    await context.resume();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false } });
+    } catch (error) {
+      await context.close();
+      throw error;
+    }
     const node = new AudioWorkletNode(context, "tap", { numberOfOutputs: 0 });
     node.port.onmessage = ({ data }) => this.tell({ samples: data });
     context.createMediaStreamSource(stream).connect(node);
-    await context.resume();
     return { context, stream, node };
   }
 

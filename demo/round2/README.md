@@ -75,7 +75,9 @@ them. Or it hears you: hold **Hold to talk**, below the watch, while it listens,
 and your microphone's sound is the watch's. The page grants it to the
 container as a store, `services/microphone`, which the kernel reads while
 the watch's microphone is on; **Play what it heard** is what reached the
-phone. The watch has no speaker.
+phone. **Understand speech** fetches a small speech model, 47 MB, once, and
+runs it in the page, on what the phone heard: the watch is told those words,
+and your voice stays on your computer. The watch has no speaker.
 
 The model is made from Pebble OS's drivers and the parts' data sheets, and
 has not been compared with a watch. What the firmware never does with a

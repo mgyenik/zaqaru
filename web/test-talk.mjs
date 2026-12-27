@@ -5,6 +5,10 @@
 //
 //   node web/test-talk.mjs [demo]     default round2
 //
+// With WORDS=1 the page also fetches its speech model, 47 MB, from the web,
+// and the watch is to be told what was said, made out from what its phone
+// heard.
+//
 // The recording is made with macOS's `say`, or is SPEECH: a mono WAV, 16 bits
 // at 48,000 a second. HEARD names a WAV to write what the phone heard to.
 import assert from "node:assert/strict";
@@ -60,13 +64,19 @@ try {
     await until(name, `document.querySelector(".watch-said").dataset.state === "ok"`, 60);
   };
   await until("the watch, and its button to talk", `!!document.querySelector(".watch-talk")`);
+  if (process.env.WORDS) {
+    await evaluate(`document.querySelector(".watch-words").click()`);
+    await until("the speech model", `document.querySelector(".watch-words").hidden || document.querySelector(".watch-said").dataset.state === "failed"`, 90);
+    log(await evaluate(`document.querySelector(".watch-said").textContent`));
+  }
   await phone("Notify");
   await new Promise((resolve) => setTimeout(resolve, 2000));
   await press("ArrowRight"); // its actions: Dismiss, and Reply
   await press("ArrowDown");
   await press("ArrowRight"); // Reply, and by voice
   await press("ArrowRight");
-  log("the watch listens");
+  const before = await evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone.outcomes)`);
+  log(`the watch listens, ${before} outcomes so far`);
   const talk = (type) => evaluate(`document.querySelector(".watch-talk").dispatchEvent(new KeyboardEvent("${type}", { code: "Space" }))`);
   await talk("keydown");
   await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -90,6 +100,14 @@ try {
   log(`it is ${(100 * likeness).toFixed(0)}% like what was said`);
   assert.ok(likeness > 0.85, "what the phone heard is not what was said");
   assert.ok(await evaluate(`!document.querySelector(".watch-heard").hidden`), "what was heard cannot be played");
+  if (process.env.WORDS) {
+    const made = await until("its words", `(({ textContent, dataset }) => (/made out|speech/.test(textContent) && dataset.state !== "busy" ? textContent : ""))(document.querySelector(".watch-said"))`, 15);
+    log(made);
+    if (!process.env.SPEECH) for (const word of ["there", "seven|7", "biscuits"]) assert.match(made, RegExp(word));
+    const told = () => evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone.outcomes)`);
+    for (const from = Date.now(); (await told()) <= before; await new Promise((resolve) => setTimeout(resolve, 200))) assert.ok(Date.now() - from < 15000, "the watch was not told");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
   if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}.png`, Buffer.from((await page.send("Page.captureScreenshot")).data, "base64"));
   console.log("passed");
 } finally {
