@@ -13,7 +13,8 @@
 // it; and going back to when it was being talked to finds the same memory.
 //
 // The recording is made with macOS's `say`, or is SPEECH: a mono WAV, 16 bits
-// at 48,000 a second. HEARD names a WAV to write what the phone heard to.
+// at 48,000 a second. HEARD names a WAV to write what the phone heard to, and
+// SHOTS a prefix for a picture of the page, at the end or as it failed.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -70,8 +71,18 @@ try {
   // is silent: this test's Chrome has it in the browser's own process.
   page = await browse(id ? await debug("page", id) : `${server.url}/web/?demo=${demo}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${speech}%noloop`, "--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess", "--autoplay-policy=no-user-gesture-required"]);
   const { evaluate, until } = page;
+  // By the watch's clock, not this one: a busy computer's watch is behind,
+  // and a press too short for it is no press.
+  const after = async (ms) => {
+    const now = () => evaluate(`window.zaqaruDebug.read("board").then((b) => b.simulated_ms)`);
+    for (const [from, began] = [await now(), Date.now()]; (await now()) < from + ms; await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() - began < 60000, "the watch has stopped");
+  };
   const press = async (code) => {
-    await evaluate(`new Promise((done) => { const c = document.querySelector(".screen-canvas"); c.focus(); c.dispatchEvent(new KeyboardEvent("keydown", { code: "${code}" })); setTimeout(() => { c.dispatchEvent(new KeyboardEvent("keyup", { code: "${code}" })); setTimeout(done, 1500); }, 150); })`);
+    const key = (type) => evaluate(`(() => { const c = document.querySelector(".screen-canvas"); c.focus(); c.dispatchEvent(new KeyboardEvent("${type}", { code: "${code}" })); })()`);
+    await key("keydown");
+    await after(150);
+    await key("keyup");
+    await after(1500);
   };
   const phone = async (name) => {
     await evaluate(`document.querySelector(".watch-said").dataset.state = "", [...document.querySelectorAll(".watch-phone button")].find((b) => b.textContent === "${name}").click()`);
@@ -85,13 +96,13 @@ try {
     log(await evaluate(`document.querySelector(".watch-said").textContent`));
   }
   await phone("Notify");
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await after(2000);
   await press("ArrowRight"); // its actions: Dismiss, and Reply
   await press("ArrowDown");
   await press("ArrowRight"); // Reply, and by voice
   await press("ArrowRight");
   const before = await evaluate(`window.zaqaruDebug.read("board").then((b) => b.watch.phone.outcomes)`);
-  log(`the watch listens, ${before} outcomes so far`);
+  log(`the watch should be listening, ${before} outcomes so far`);
   const talk = (type) => evaluate(`document.querySelector(".watch-talk").dispatchEvent(new KeyboardEvent("${type}", { code: "Space" }))`);
   await talk("keydown");
   await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -140,6 +151,9 @@ try {
   }
   if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}.png`, Buffer.from((await page.send("Page.captureScreenshot")).data, "base64"));
   console.log("passed");
+} catch (error) {
+  if (page && process.env.SHOTS) await writeFile(`${process.env.SHOTS}-failed.png`, Buffer.from((await page.send("Page.captureScreenshot")).data, "base64"));
+  throw error;
 } finally {
   await page?.close();
   server.close();
